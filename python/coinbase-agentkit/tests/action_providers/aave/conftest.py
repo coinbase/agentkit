@@ -36,5 +36,7 @@ def aave_fixtures():
             "usdc": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
             "cbeth": "0x2Ae3F1Ec7F1F5012CFEab0185bfc7aa3cf0DEc22",
             "wstETH": "0xc1CBa3fCea344f92D9239c08C0568f6F2F0ee452",
+            "cbBTC": "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf",
+            "GHO": "0x6Bb7a212910682DCFdbd5BCBb3e28FB4E8da10Ee",
         },
     }
