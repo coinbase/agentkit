@@ -32,8 +32,8 @@ These actions allow you to supply, borrow, repay, withdraw ETH or USDC to Compou
 > These actions work seamlessly on Base Sepolia testnet, allowing you to develop and test your agent's Compound interactions without using real funds. Once you're confident in your implementation, you can switch to Base mainnet for production use.
 
 - `supply`: Supply ETH or USDC to Compound V3 markets on Base.
-- `borrow`: Borrow ETH or USDC from Compound V3 markets on Base.
-- `repay`: Repay ETH or USDC to Compound V3 markets on Base.
+- `borrow`: Borrow USDC (the market's base asset) from Compound V3 markets on Base.
+- `repay`: Repay borrowed USDC to Compound V3 markets on Base. Other assets are rejected, since supplying them adds collateral instead of repaying debt.
 - `withdraw`: Withdraw ETH or USDC from Compound V3 markets on Base.
 - `get_portfolio_details`: Get the portfolio details for the Compound V3 markets on Base.
 

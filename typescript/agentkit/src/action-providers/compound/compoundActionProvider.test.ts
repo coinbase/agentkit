@@ -324,6 +324,7 @@ describe("Compound Action Provider", () => {
       mockWallet.readContract = jest.fn().mockImplementation(async ({ functionName }) => {
         if (functionName === "decimals") return 6;
         if (functionName === "balanceOf") return BigInt("500000"); // 0.5 USDC
+        if (functionName === "baseToken") return MOCK_USDC_ADDRESS;
         return MOCK_WALLET_BALANCE;
       });
       const args = { assetId: "usdc" as const, amount: "1000" };
@@ -353,6 +354,56 @@ describe("Compound Action Provider", () => {
       const args = { assetId: "usdc" as const, amount: "1000" };
       const response = await actionProvider.repay(mockWallet, args);
       expect(response).toContain("Error repaying to Compound: Error: Repay TX Failed");
+    });
+  });
+
+  describe("assets that are not the market's base token", () => {
+    // The Base Comet is the USDC market: USDC is the base token, WETH is collateral.
+    it("does not report a WETH collateral supply as a repayment", async () => {
+      const args = { assetId: "weth" as const, amount: "0.5" };
+      const response = await actionProvider.repay(mockWallet, args);
+
+      expect(mockWallet.sendTransaction).not.toHaveBeenCalledWith({
+        to: MOCK_COMET_ADDRESS,
+        data: encodeFunctionData({
+          abi: COMET_ABI,
+          functionName: "supply",
+          args: [MOCK_WETH_ADDRESS, parseEther("0.5")],
+        }),
+      });
+      expect(response).not.toContain("Repaid");
+    });
+
+    it("does not borrow USDC when WETH was requested", async () => {
+      mockWallet.readContract.mockImplementation(async ({ functionName, address }) => {
+        if (functionName === "decimals") return address === MOCK_USDC_ADDRESS ? 6 : 18;
+        if (functionName === "symbol") return address === MOCK_USDC_ADDRESS ? "USDC" : "WETH";
+        if (functionName === "collateralBalanceOf") return parseEther("5");
+        if (functionName === "borrowBalanceOf") return BigInt(0);
+        if (functionName === "baseToken") return MOCK_USDC_ADDRESS;
+        if (functionName === "baseTokenPriceFeed") return "0xMockPriceFeed";
+        if (functionName === "numAssets") return 1;
+        if (functionName === "getAssetInfo")
+          return {
+            offset: 0,
+            asset: MOCK_WETH_ADDRESS,
+            priceFeed: "0xMockPriceFeed",
+            scale: BigInt(0),
+            borrowCollateralFactor: parseEther("0.8"),
+            liquidateCollateralFactor: BigInt(0),
+            liquidationFactor: BigInt(0),
+            supplyCap: BigInt(0),
+          };
+        if (functionName === "latestRoundData")
+          return [BigInt(1), parseUnits("1", 8), BigInt(0), BigInt(1000), BigInt(1)];
+        throw new Error(`Unmocked contract call: ${functionName}`);
+      });
+
+      const args = { assetId: "weth" as const, amount: "0.5" };
+      const response = await actionProvider.borrow(mockWallet, args);
+
+      expect(mockWallet.sendTransaction).not.toHaveBeenCalled();
+      expect(response).not.toContain("Borrowed");
     });
   });
 
