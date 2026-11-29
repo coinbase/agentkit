@@ -18,8 +18,8 @@ compound/
 ## Actions
 
 - `supply`: Supply ETH or USDC to Compound V3 markets on Base.
-- `borrow`: Borrow ETH or USDC from Compound V3 markets on Base.
-- `repay`: Repay ETH or USDC to Compound V3 markets on Base.
+- `borrow`: Borrow USDC (the market's base asset) from Compound V3 markets on Base.
+- `repay`: Repay borrowed USDC to Compound V3 markets on Base. Other assets are rejected, since supplying them adds collateral instead of repaying debt.
 - `withdraw`: Withdraw ETH or USDC from Compound V3 markets on Base.
 - `get_portfolio`: Get the portfolio details for the Compound V3 markets on Base.
 
