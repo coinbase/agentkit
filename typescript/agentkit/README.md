@@ -178,6 +178,31 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>.asi Names</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>resolve_asi_name</code></td>
+    <td width="768">Resolves a .asi name to its address on any EVM chain (read from Ethereum mainnet).</td>
+</tr>
+<tr>
+    <td width="200"><code>get_asi_name</code></td>
+    <td width="768">Returns the verified .asi primary name of an address.</td>
+</tr>
+<tr>
+    <td width="200"><code>check_asi_name</code></td>
+    <td width="768">Checks whether a .asi name is available and its price in ETH.</td>
+</tr>
+<tr>
+    <td width="200"><code>register_asi_name</code></td>
+    <td width="768">Registers a .asi name to the wallet on Ethereum mainnet and points it at the wallet on every EVM chain.</td>
+</tr>
+<tr>
+    <td width="200"><code>set_asi_primary_name</code></td>
+    <td width="768">Makes a .asi name the wallet's primary name on every EVM chain.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Base Account</strong></summary>
 <table width="100%">
 <tr>
