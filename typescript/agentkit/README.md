@@ -609,6 +609,19 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Token Verdict</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>get_token_verdict</code></td>
+    <td width="768">Grades a token A–F for rug-pull and honeypot risk before trading, paid per call via x402.</td>
+</tr>
+<tr>
+    <td width="200"><code>vet_token</code></td>
+    <td width="768">Returns the full token safety report behind the verdict, paid per call via x402.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Twitter</strong></summary>
 <table width="100%">
 <tr>
