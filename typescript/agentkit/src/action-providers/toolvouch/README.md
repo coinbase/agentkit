@@ -21,8 +21,10 @@ toolvouch/
   ranked by ToolVouch's live uptime checks (every endpoint with paying customers, every 6 hours),
   paid quality checks and real demand.
 - `route_x402_task` (paid): runs a data task (web search, weather, page-to-markdown, prices, news)
-  through the best verified tool. If the answer is empty or broken, it fails over to the next
-  tool. It costs the provider's price + 30% and is charged only on success.
+  through the best verified tool. ToolVouch sells a $0.001 routing plan; the agent's wallet then
+  pays the chosen tool directly (ToolVouch never holds the funds), and fails over to the next tool
+  if the answer is empty or broken. It refuses to pay more than the planned price or to a
+  different wallet.
 - `check_base_token_safety` (paid, $0.005): TokenVouch simulates buying and selling a Base token on
   the deepest Uniswap V2/V3 pool (inside `eth_call`, so nothing is spent). It catches honeypots,
   measures buy and sell taxes, and flags mint/blacklist/pause powers, upgradeable proxies and thin
@@ -48,5 +50,6 @@ any payment that is not USDC on Base or that exceeds the cap.
 ## Notes
 
 - No API keys are required.
-- Paid calls that fail are not settled, so the agent is not charged.
+- ToolVouch and TokenVouch calls that fail are not settled. A routed API that takes payment and
+  returns a broken answer keeps the payment; ToolVouch ranks APIs on exactly that record.
 - Docs: https://toolvouch.tbyuh88.workers.dev/developers

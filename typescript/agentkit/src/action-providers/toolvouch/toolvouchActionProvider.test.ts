@@ -100,17 +100,69 @@ describe("ToolVouchActionProvider", () => {
   });
 
   describe("paid actions", () => {
-    it("returns a not-charged message when routing finds no tool", async () => {
+    it("returns an error when routing finds no tool", async () => {
       fetchMock.mockResolvedValue(
         new Response(JSON.stringify({ ok: false, error: "no verified tool matches" }), {
           status: 404,
         }),
       );
       const result = await provider.routeTask(mockWalletProvider, { task: "zzqx", query: "x" });
-      expect(result).toContain("Error routing task: HTTP 404 (not charged)");
+      expect(result).toContain("Error routing task: HTTP 404");
       const calledUrl = calledWith(fetchMock.mock.calls[0][0]);
-      expect(calledUrl.pathname).toBe("/api/route");
+      expect(calledUrl.pathname).toBe("/api/plan");
       expect(calledUrl.searchParams.get("max_price_usd")).toBe("0.05");
+    });
+
+    const step = (resource: string, extra: Record<string, unknown> = {}) => ({
+      resource,
+      service: "example",
+      price_usd: 0.005,
+      network: "eip155:8453",
+      pay_to: "0x00000000000000000000000000000000000000aa",
+      request: {
+        url: resource + "?q=x402",
+        method: "GET",
+        headers: { accept: "application/json" },
+      },
+      expect_keys: ["results"],
+      ...extra,
+    });
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+
+    it("calls the planned tool directly and fails over on a bad answer", async () => {
+      fetchMock
+        .mockResolvedValueOnce(
+          json({
+            ok: true,
+            steps: [step("https://a.example/search"), step("https://b.example/search")],
+          }),
+        )
+        .mockResolvedValueOnce(json({ error: "upstream down" }, 200))
+        .mockResolvedValueOnce(json({ results: [{ title: "x402" }] }));
+      const result = JSON.parse(
+        await provider.routeTask(mockWalletProvider, { task: "web search", query: "x402" }),
+      );
+      expect(result.ok).toBe(true);
+      expect(result.provider.resource).toBe("https://b.example/search");
+      expect(result.attempts.map((a: { note: string }) => a.note)).toEqual(["error-payload", "ok"]);
+      expect(calledWith(fetchMock.mock.calls[1][0]).hostname).toBe("a.example");
+      expect(calledWith(fetchMock.mock.calls[2][0]).hostname).toBe("b.example");
+    });
+
+    it("skips planned tools above the price limit", async () => {
+      fetchMock.mockResolvedValueOnce(
+        json({ ok: true, steps: [step("https://a.example/search", { price_usd: 0.5 })] }),
+      );
+      const result = await provider.routeTask(mockWalletProvider, {
+        task: "web search",
+        query: "x402",
+      });
+      expect(result).toContain("every planned tool failed");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
     it("passes through a free response from the token check", async () => {

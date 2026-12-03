@@ -15,11 +15,12 @@ const BASE_MAINNET_CAIP2 = "eip155:8453";
 /**
  * ToolVouchActionProvider gives agents verified x402 tools:
  * - find_verified_x402_tools (free): best currently-working paid tools for a task
- * - route_x402_task (paid): run a data task through the best verified tool, with failover
+ * - route_x402_task (paid): buy a $0.001 routing plan, then pay the best verified tool directly from
+ *   this wallet, with failover (ToolVouch never holds the agent's funds)
  * - check_base_token_safety (paid): buy-then-sell simulation and risk flags for a Base token
  *
  * Paid actions pay with the agent's wallet in USDC on Base via x402, never more than
- * `maxPaymentUsdc` per call, and are only charged when the call succeeds.
+ * `maxPaymentUsdc` per call.
  */
 export class ToolVouchActionProvider extends ActionProvider<EvmWalletProvider> {
   private readonly baseUrl: string;
@@ -90,14 +91,15 @@ Important notes:
    */
   @CreateAction({
     name: "route_x402_task",
-    description: `This tool gets data for a lookup task in one paid call (web search, weather, page-to-markdown, prices, news and more). ToolVouch picks the best verified x402 API, pays it, checks the answer, and automatically retries the next-best API if the answer is empty or broken.
+    description: `This tool gets data for a lookup task (web search, weather, page-to-markdown, prices, news and more). ToolVouch picks the best verified x402 APIs for the task; this wallet then pays the chosen API directly, the answer is checked, and the next-best API is tried if the answer is empty or broken.
 It takes the following inputs:
 - task: the kind of tool needed (e.g. "web search")
 - query: the actual input (e.g. the search query, city, URL or symbol)
 
 Important notes:
-- Costs the chosen provider's price + 30%, paid in USDC on Base from this wallet
-- Only charged when a good answer comes back
+- Costs $0.001 for the routing plan plus the chosen API's own price, paid in USDC on Base from this wallet
+- ToolVouch never holds your funds: each API is paid directly
+- Refuses to pay an API more than its planned price or to a wallet other than the planned one
 - Will not pay more than the configured per-call maximum`,
     schema: RouteTaskSchema,
   })
@@ -105,11 +107,68 @@ Important notes:
     walletProvider: EvmWalletProvider,
     args: z.infer<typeof RouteTaskSchema>,
   ): Promise<string> {
-    const url = new URL(`${this.baseUrl}/api/route`);
+    const url = new URL(`${this.baseUrl}/api/plan`);
     url.searchParams.set("task", args.task);
     url.searchParams.set("q", args.query);
     url.searchParams.set("max_price_usd", String(this.maxPaymentUsdc));
-    return this.paidGet(walletProvider, url.toString(), "Error routing task");
+    const planText = await this.paidGet(walletProvider, url.toString(), "Error routing task");
+    let steps: PlanStep[];
+    try {
+      steps = (JSON.parse(planText) as { steps?: PlanStep[] }).steps ?? [];
+    } catch {
+      return planText; // an error message from paidGet
+    }
+    if (steps.length === 0) return "Error routing task: no verified tool matches this task";
+
+    const attempts: { resource: string; ok: boolean; note: string }[] = [];
+    for (const step of steps) {
+      if (step.network !== BASE_MAINNET_CAIP2 || step.price_usd > this.maxPaymentUsdc) {
+        attempts.push({
+          resource: step.resource,
+          ok: false,
+          note: "skipped: over the price limit or not on Base",
+        });
+        continue;
+      }
+      try {
+        const pay = wrapFetchWithPayment(
+          fetch,
+          this.createClient(walletProvider, { payTo: step.pay_to, maxUsd: step.price_usd }),
+        );
+        const { url: target, method, headers, body } = step.request;
+        const response = await pay(target, { method, headers, body });
+        const graded = gradeAnswer(
+          response.status,
+          response.headers.get("content-type") ?? "",
+          await response.text(),
+          step.expect_keys ?? [],
+        );
+        attempts.push({ resource: step.resource, ok: graded.ok, note: graded.note });
+        if (graded.ok) {
+          return JSON.stringify(
+            {
+              ok: true,
+              provider: {
+                resource: step.resource,
+                service: step.service,
+                price_usd: step.price_usd,
+              },
+              attempts,
+              data: graded.data,
+            },
+            null,
+            2,
+          );
+        }
+      } catch (error: unknown) {
+        attempts.push({
+          resource: step.resource,
+          ok: false,
+          note: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return `Error routing task: every planned tool failed. ${JSON.stringify(attempts)}`;
   }
 
   /**
@@ -169,7 +228,7 @@ Important notes:
       const response = await fetchWithPayment(url);
       const text = await response.text();
       if (!response.ok) {
-        return `${errorPrefix}: HTTP ${response.status} (not charged). ${text.slice(0, 500)}`;
+        return `${errorPrefix}: HTTP ${response.status}. ${text.slice(0, 500)}`;
       }
       return text;
     } catch (error: unknown) {
@@ -179,12 +238,19 @@ Important notes:
 
   /**
    * Creates an x402 client that signs with the agent's wallet and refuses any payment that is
-   * not USDC on Base or that exceeds maxPaymentUsdc.
+   * not USDC on Base, exceeds maxPaymentUsdc, or (for a routed call) exceeds the planned price
+   * or goes to a wallet other than the planned seller's.
    *
    * @param walletProvider - The wallet provider used to sign payments
+   * @param expect - For routed calls: the planned seller wallet and price
+   * @param expect.payTo - The seller wallet the plan says to pay (null to skip the check)
+   * @param expect.maxUsd - The planned price in USD; larger payment requests are refused
    * @returns A configured x402 client
    */
-  private createClient(walletProvider: EvmWalletProvider): x402Client {
+  private createClient(
+    walletProvider: EvmWalletProvider,
+    expect?: { payTo: string | null; maxUsd: number },
+  ): x402Client {
     const client = new x402Client();
     const account = walletProvider.toSigner();
     const signer = {
@@ -208,6 +274,15 @@ Important notes:
       if (r.network !== BASE_MAINNET_CAIP2 || String(r.asset).toLowerCase() !== USDC_BASE) {
         return { abort: true, reason: "toolvouch: only USDC on Base is allowed" };
       }
+      if (expect && BigInt(r.amount) > BigInt(Math.round(expect.maxUsd * 1e6))) {
+        return { abort: true, reason: "toolvouch: the API asked more than its planned price" };
+      }
+      if (expect?.payTo && String(r.payTo).toLowerCase() !== expect.payTo.toLowerCase()) {
+        return {
+          abort: true,
+          reason: "toolvouch: the API asked to be paid to a different wallet than planned",
+        };
+      }
       if (BigInt(r.amount) > cap) {
         return {
           abort: true,
@@ -218,6 +293,57 @@ Important notes:
     });
     return client;
   }
+}
+
+interface PlanStep {
+  resource: string;
+  service: string;
+  price_usd: number;
+  network: string;
+  pay_to: string | null;
+  request: { url: string; method: "GET" | "POST"; headers: Record<string, string>; body?: string };
+  expect_keys?: string[];
+}
+
+/**
+ * Grades a paid answer: a 2xx with real data, shaped like the API's own description.
+ *
+ * @param status - HTTP status
+ * @param contentType - Response content type
+ * @param text - Response body
+ * @param expectKeys - Keys the API says its JSON answer contains
+ * @returns Whether the answer is usable, a short note, and the parsed data
+ */
+function gradeAnswer(
+  status: number,
+  contentType: string,
+  text: string,
+  expectKeys: string[],
+): { ok: boolean; note: string; data?: unknown } {
+  if (status < 200 || status >= 300) return { ok: false, note: `http-${status}` };
+  if (!text.trim()) return { ok: false, note: "empty-body" };
+  if (!contentType.includes("json")) {
+    return text.trim().length >= 40
+      ? { ok: true, note: "ok-text", data: text }
+      : { ok: false, note: "too-short" };
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return { ok: false, note: "invalid-json" };
+  }
+  if (body == null || (typeof body === "object" && Object.keys(body as object).length === 0)) {
+    return { ok: false, note: "no-data" };
+  }
+  if (typeof body === "object" && !Array.isArray(body)) {
+    const o = body as Record<string, unknown>;
+    if (o.error && Object.keys(o).length <= 3) return { ok: false, note: "error-payload" };
+    if (expectKeys.length && expectKeys.filter(k => k in o).length / expectKeys.length < 0.3) {
+      return { ok: false, note: "schema-mismatch" };
+    }
+  }
+  return { ok: true, note: "ok", data: body };
 }
 
 export const toolvouchActionProvider = (config?: ToolVouchConfig) =>
