@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { KESTROVA_VERDICT_CHAINS } from "./constants";
 
 const SourcesSchema = z
   .record(z.string(), z.string())
@@ -22,9 +23,9 @@ export const KestrovaPreviewSchema = z
 export const KestrovaPriceSchema = z
   .object({
     tier: z
-      .enum(["findings", "full"])
+      .enum(["findings", "full", "verdict"])
       .describe(
-        "findings: every finding with file and line (0.25 USDC). full: adds an explanation and fix per finding plus PDF/SARIF (1 USDC).",
+        "findings: every finding with file and line (0.25 USDC). full: adds an explanation and fix per finding plus PDF/SARIF (1 USDC). verdict: low/medium/high risk verdict for a deployed contract or Solana token (0.01 USDC).",
       ),
   })
   .strip()
@@ -44,6 +45,25 @@ export const KestrovaPaidScanSchema = z
   })
   .strip()
   .describe("Input schema for a paid Kestrova Solidity scan");
+
+/**
+ * Input schema for a paid contract / token risk verdict.
+ */
+export const KestrovaVerdictSchema = z
+  .object({
+    chain: z
+      .enum(KESTROVA_VERDICT_CHAINS)
+      .default("base")
+      .describe(
+        "Chain of the contract or token: base (default), ethereum, bnb, arbitrum, optimism, polygon or solana",
+      ),
+    address: z
+      .string()
+      .regex(/^(0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$/)
+      .describe("0x contract address on EVM chains; token mint or program address on solana"),
+  })
+  .strip()
+  .describe("Input schema for a paid Kestrova contract / token risk verdict");
 
 /**
  * Provider configuration.

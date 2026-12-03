@@ -2,6 +2,7 @@ import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { EvmWalletProvider, WalletProvider } from "../../wallet-providers";
 import { kestrovaActionProvider, matchesPinnedTerms } from "./kestrovaActionProvider";
 import { KESTROVA_PAYMENT_TERMS } from "./constants";
+import { KestrovaVerdictSchema } from "./schemas";
 
 const BASE = KESTROVA_PAYMENT_TERMS["base-mainnet"];
 const SOLANA = KESTROVA_PAYMENT_TERMS["solana-mainnet"];
@@ -223,5 +224,80 @@ describe("KestrovaActionProvider", () => {
     expect(result.success).toBe(false);
     expect(result.doNotPayAgain).toBe(true);
     expect(result.recovery).toContain("/scan/recover");
+  });
+  it("buys one 0.01 USDC verdict for exactly the published terms", async () => {
+    const url = "https://kestrova-api.onrender.com/verdict/address?src=agentkit";
+    const verdict = { verdict: "medium", reasons: ["Mint authority is still set"] };
+    fetchMock
+      .mockResolvedValueOnce(paymentRequired([baseTerms({ amount: "10000" })], url))
+      .mockResolvedValueOnce(new Response(JSON.stringify(verdict), { status: 200 }));
+    const mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const result = JSON.parse(
+      await kestrovaActionProvider().contractRiskVerdict(localEvmWallet(), {
+        chain: "solana",
+        address: mint,
+      }),
+    );
+    expect(result.success).toBe(true);
+    expect(result.tier).toBe("verdict");
+    expect(result.priceUsdc).toBe(0.01);
+    expect(result.result).toEqual(verdict);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const paid = fetchMock.mock.calls[1][0] as Request;
+    expect(paid.url).toBe(url);
+    expect(JSON.parse(await paid.text())).toEqual({ chain: "solana", address: mint });
+    const header = paid.headers.get("payment-signature") ?? paid.headers.get("x-payment");
+    const payload = JSON.parse(Buffer.from(header as string, "base64").toString("utf8"));
+    expect(payload.accepted.amount).toBe("10000");
+    expect(payload.payload.authorization.value).toBe("10000");
+  });
+
+  it("never pays a verdict at a different price, on another network or above the cap", async () => {
+    fetchMock.mockResolvedValue(paymentRequired([baseTerms({ amount: "30000" })], "u"));
+    const address = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+    const wrongPrice = JSON.parse(
+      await kestrovaActionProvider().contractRiskVerdict(localEvmWallet(), {
+        chain: "base",
+        address,
+      }),
+    );
+    expect(wrongPrice.success).toBe(false);
+    expect(wrongPrice.doNotPayAgain).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fetchMock.mockReset();
+    const wrongNet = JSON.parse(
+      await kestrovaActionProvider().contractRiskVerdict(walletOn("base-sepolia"), {
+        chain: "base",
+        address,
+      }),
+    );
+    const overCap = JSON.parse(
+      await kestrovaActionProvider({ maxPaymentUsdc: 0.005 }).contractRiskVerdict(
+        localEvmWallet(),
+        { chain: "base", address },
+      ),
+    );
+    expect(wrongNet.paid).toBe(false);
+    expect(overCap.paid).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("validates verdict input and reads the verdict price without paying", async () => {
+    expect(KestrovaVerdictSchema.parse({ address: "0x" + "a".repeat(40) }).chain).toBe("base");
+    expect(() =>
+      KestrovaVerdictSchema.parse({ chain: "solana", address: "not an address!" }),
+    ).toThrow();
+    expect(() =>
+      KestrovaVerdictSchema.parse({ chain: "tron", address: "0x" + "a".repeat(40) }),
+    ).toThrow();
+    fetchMock.mockResolvedValue(paymentRequired([baseTerms({ amount: "10000" })], "u"));
+    const result = JSON.parse(
+      await kestrovaActionProvider().getScanPrice(walletOn("base-mainnet"), { tier: "verdict" }),
+    );
+    expect(result.priceUsdc).toBe(0.01);
+    expect(result.payable).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://kestrova-api.onrender.com/verdict/address");
+    expect(JSON.parse(init.body).address).toMatch(/^0x/);
   });
 });

@@ -19,9 +19,31 @@ export const KESTROVA_TIERS = {
     description:
       "every finding plus a plain-English explanation and fix for each, with PDF and SARIF report files",
   },
+  verdict: {
+    path: "/verdict/address",
+    amount: "10000",
+    description:
+      "low / medium / high risk verdict with up to 5 reasons for a deployed EVM contract or a Solana token or program",
+  },
 } as const;
 
 export type KestrovaTier = keyof typeof KESTROVA_TIERS;
+
+/**
+ * Contract / token risk verdict (0.01 USDC): low / medium / high with up to 5 reasons, for an EVM contract or a
+ * Solana token mint or program.
+ */
+export const KESTROVA_VERDICT = KESTROVA_TIERS.verdict;
+
+export const KESTROVA_VERDICT_CHAINS = [
+  "base",
+  "ethereum",
+  "bnb",
+  "arbitrum",
+  "optimism",
+  "polygon",
+  "solana",
+] as const;
 
 /**
  * The only payment terms the provider will sign, per AgentKit network ID.

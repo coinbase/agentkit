@@ -38,6 +38,13 @@ const provider = kestrovaActionProvider({
   - `findings` (0.25 USDC): every finding with detector, severity, confidence, file/line locations and Slither's
     description, as JSON.
   - `full` (1 USDC): adds a plain-English explanation and fix per finding, plus PDF and SARIF report files.
+- `kestrova_contract_risk_verdict` (paid, x402, 0.01 USDC): one `low` / `medium` / `high` risk verdict with up to 5
+  short reasons, before the agent buys a token, approves a spender, or calls or pays a contract.
+  - EVM (`base`, `ethereum`, `bnb`, `arbitrum`, `optimism`, `polygon`): High/Medium Slither patterns in the verified
+    source, upgradeable proxy, owner powers (mint, pause, blacklist, fee changes), unverified source.
+  - `solana` (token mint or program address): mint/freeze authority, Token-2022 permanent delegate, transfer fee or
+    hook, frozen-by-default accounts, program upgrade authority.
+  - `low` does not mean safe: no honeypot, liquidity or rug-pull detection.
 
 ## Payment safety
 
@@ -50,5 +57,5 @@ const provider = kestrovaActionProvider({
 
 ## Network Support
 
-The preview works on any network. Paid scans need an EVM wallet on `base-mainnet` or an SVM wallet on
-`solana-mainnet`.
+The preview works on any network. Paid scans and verdicts need an EVM wallet on `base-mainnet` or an SVM
+wallet on `solana-mainnet` (the verdict can check a contract or token on any listed chain).
