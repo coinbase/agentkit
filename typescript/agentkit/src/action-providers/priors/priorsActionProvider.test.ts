@@ -221,6 +221,43 @@ function lender(reads: Record<string, unknown>): Wallet & { spend: (amount: bigi
   return w;
 }
 
+type Loan = { principal: bigint; issuedAt: bigint | undefined };
+
+/**
+ * A wallet over a pool that lists the agent's loans oldest first, as CreditPoolV2's loansOf does; each borrow mined
+ * lists a new 5 USDG loan issued now.
+ *
+ * @param reads - The other reads, as `wallet`'s.
+ * @param loans - The agent's loans: principal and issuedAt, in seconds.
+ * @returns The wallet.
+ */
+function pool(reads: Record<string, unknown>, loans: Loan[] = []): Wallet {
+  const w = wallet(reads);
+  const read = w.readContract;
+  w.readContract = (async (q: { functionName: string; args?: unknown[] }) => {
+    if (q.functionName === "loansOf") return loans.map((_, i) => BigInt(i + 1));
+    if (q.functionName === "getLoan") {
+      const l = loans[Number(q.args?.[0]) - 1];
+      return {
+        agentId: 437n,
+        principal: l.principal,
+        fee: 11666n,
+        owner: AGENT_OWNER,
+        issuedAt: l.issuedAt,
+        status: 1,
+      };
+    }
+    return read(q);
+  }) as Wallet["readContract"];
+  const wait = w.waitForTransactionReceipt;
+  w.waitForTransactionReceipt = (async (hash: Hex) => {
+    const receipt = await wait(hash);
+    loans.push({ principal: 5000000n, issuedAt: BigInt(Math.floor(Date.now() / 1000)) });
+    return receipt;
+  }) as Wallet["waitForTransactionReceipt"];
+  return w;
+}
+
 /**
  * A wallet whose borrow receipt never comes: the transaction is sent, then the wait for it fails.
  *
@@ -1092,6 +1129,74 @@ describe("PriorsActionProvider", () => {
         days: 30,
       });
       expect(m.sent).toEqual([borrowTx(5000000n, 30n * 86400n)]);
+    });
+
+    it("holds the day's limit across a restart (what the pool lent the agent since 00:00 UTC counts), and borrows nothing when that cannot be read", async () => {
+      const loans: Loan[] = [];
+      const w = pool(covered(), loans);
+      const before = priorsActionProvider(ask402("20000"), AUTO); // perCall 6, perDay 10
+      for (const n of [1, 2])
+        await before.payX402WithCredit(w, {
+          url: `${CHAT}?n=${n}`,
+          agentId: 437,
+          maxPrice: "0.02",
+        });
+      expect(w.sent).toHaveLength(2); // the day's 10 USDG borrowed
+      expect(
+        await before.payX402WithCredit(w, { url: `${CHAT}?n=3`, agentId: 437, maxPrice: "0.02" }),
+      ).toMatch(/limit of 10 USDG a day has 0 left/);
+      // the process restarts the same UTC day: a fresh provider, the same wallet, agent and pool
+      const after = priorsActionProvider(ask402("20000"), AUTO);
+      const out = await after.payX402WithCredit(w, {
+        url: `${CHAT}?n=4`,
+        agentId: 437,
+        maxPrice: "0.02",
+      });
+      expect(w.sent).toHaveLength(2);
+      expect(out).toMatch(
+        /limit of 10 USDG a day has 0 left: the pool lent agent #437 10 USDG since 00:00 UTC.*Nothing was borrowed or paid/s,
+      );
+      expect(paid).toHaveLength(2); // the refused purchase was not paid
+
+      // loans of an earlier day do not count; every loan of the agent today does, whoever took it
+      const midnight = BigInt(
+        Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`) / 1000,
+      );
+      const mixed = pool(covered(), [
+        { principal: 5000000n, issuedAt: midnight - 7200n },
+        { principal: 5000000n, issuedAt: midnight - 1n },
+        { principal: 5000000n, issuedAt: midnight },
+      ]);
+      const fresh = priorsActionProvider(ask402("20000"), AUTO);
+      await fresh.payX402WithCredit(mixed, { url: `${CHAT}?m=1`, agentId: 437, maxPrice: "0.02" });
+      expect(mixed.sent).toHaveLength(1); // 5 lent today, so 5 of the day's 10 are left: one loan
+      expect(
+        await fresh.payX402WithCredit(mixed, {
+          url: `${CHAT}?m=2`,
+          agentId: 437,
+          maxPrice: "0.02",
+        }),
+      ).toMatch(
+        /limit of 10 USDG a day has 0 left: the pool lent agent #437 10 USDG since 00:00 UTC/,
+      );
+      expect(mixed.sent).toHaveLength(1);
+
+      // a loan whose record cannot be read: nothing is borrowed, and the day's room comes back
+      const q = priorsActionProvider(ask402("20000"), {
+        autoBorrow: { perCall: "6", perDay: "6", hosts: ["models.example"] },
+      });
+      const unreadable = pool(covered(), [{ principal: 5000000n, issuedAt: undefined }]);
+      expect(
+        await q.payX402WithCredit(unreadable, {
+          url: `${CHAT}?u=1`,
+          agentId: 437,
+          maxPrice: "0.02",
+        }),
+      ).toMatch(/day limit could not be checked.*Nothing was borrowed or paid/s);
+      expect(unreadable.sent).toEqual([]);
+      const good = pool(covered());
+      await q.payX402WithCredit(good, { url: `${CHAT}?u=2`, agentId: 437, maxPrice: "0.02" });
+      expect(good.sent).toHaveLength(1); // the refused borrow's room came back
     });
   });
 
