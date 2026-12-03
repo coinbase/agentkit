@@ -161,6 +161,9 @@ importers:
       twitter-api-v2:
         specifier: ^1.18.2
         version: 1.22.0
+      undici:
+        specifier: 6.29.1
+        version: 6.29.1
       viem:
         specifier: 2.47.4
         version: 2.47.4(bufferutil@4.0.9)(typescript@5.8.2)(utf-8-validate@5.0.10)(zod@4.3.6)
@@ -8062,8 +8065,8 @@ packages:
     resolution: {integrity: sha512-raqeBD6NQK4SkWhQzeYKd1KmIG6dllBOTt55Rmkt4HtI9mwdWtJljnrXjAFUBLTSN67HWrOIZ3EPF4kjUw80Bg==}
     engines: {node: '>=14.0'}
 
-  undici@6.24.1:
-    resolution: {integrity: sha512-sC+b0tB1whOCzbtlx20fx3WgCXwkW627p4EA9uM+/tNNPkSS+eSEld6pAs9nDv7WbY1UUljBMYPtu9BCOrCWKA==}
+  undici@6.29.1:
+    resolution: {integrity: sha512-EvRlUt/QqAEvXdQeRMYUfwOQsfzpDztykrG2owGEE/rBOBoYv9uF39ZzsNDh4lTFHhTr2XOZjKkYgueD12ZmGA==}
     engines: {node: '>=18.17'}
 
   union@0.5.0:
@@ -10664,13 +10667,13 @@ snapshots:
       '@libp2p/peer-id': 5.1.9
       '@multiformats/multiaddr': 12.5.1
       '@multiformats/multiaddr-to-uri': 11.0.2
-      http-cookie-agent: 6.0.8(tough-cookie@5.1.2)(undici@6.24.1)
+      http-cookie-agent: 6.0.8(tough-cookie@5.1.2)(undici@6.29.1)
       p-defer: 4.0.1
       tough-cookie: 5.1.2
       uint8-varint: 2.0.4
       uint8arraylist: 2.4.8
       uint8arrays: 5.1.0
-      undici: 6.24.1
+      undici: 6.29.1
 
   '@libp2p/identify@3.0.39':
     dependencies:
@@ -14356,7 +14359,7 @@ snapshots:
       helia: 5.5.1(bufferutil@4.0.9)(react-native@0.84.1(@babel/core@7.26.10)(bufferutil@4.0.9)(react@18.3.1)(utf-8-validate@5.0.10))(utf-8-validate@5.0.10)
       kubo-rpc-client: 6.1.0
       multiformats: 13.4.2
-      undici: 6.24.1
+      undici: 6.29.1
       viem: 2.47.4(bufferutil@4.0.9)(typescript@5.8.2)(utf-8-validate@5.0.10)(zod@4.3.6)
     transitivePeerDependencies:
       - bufferutil
@@ -16293,12 +16296,12 @@ snapshots:
 
   html-escaper@2.0.2: {}
 
-  http-cookie-agent@6.0.8(tough-cookie@5.1.2)(undici@6.24.1):
+  http-cookie-agent@6.0.8(tough-cookie@5.1.2)(undici@6.29.1):
     dependencies:
       agent-base: 7.1.4
       tough-cookie: 5.1.2
     optionalDependencies:
-      undici: 6.24.1
+      undici: 6.29.1
 
   http-errors@2.0.0:
     dependencies:
@@ -19917,7 +19920,7 @@ snapshots:
     dependencies:
       '@fastify/busboy': 2.1.1
 
-  undici@6.24.1: {}
+  undici@6.29.1: {}
 
   union@0.5.0:
     dependencies:
