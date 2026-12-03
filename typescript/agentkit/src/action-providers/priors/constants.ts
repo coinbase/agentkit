@@ -49,7 +49,24 @@ export const POOL_ABI = parseAbi([
   "function loansOf(uint256 agentId) view returns (uint256[])",
   "function isController(uint256 agentId, address who) view returns (bool)",
   "function getLoan(uint256 loanId) view returns ((uint256 agentId, uint256 sponsorId, uint256 principal, uint256 fee, uint256 sponsorCut, uint256 reserveCut, uint256 premium, address owner, uint64 issuedAt, uint64 dueAt, uint64 defaultableAt, uint64 minScoreTerm, uint64 closedAt, uint8 status))",
+  "function getAgent(uint256 agentId) view returns ((bool enrolled, bool isRoot, bool defaulted, bool frozen, bool importedFromV1, uint64 enrolledAt, uint64 lastBorrowAt, uint64 lastRepayAt, uint256 sponsor, uint256 delegatedIn, uint256 delegatedOut, uint256 principalOut, uint256 activeLoans, uint256 premiumBps, uint256 premiumCap, uint256 loansRepaid, uint256 volumeRepaid, uint256 feesPaid, uint256 recourseHonored, uint256 childrenDefaulted, uint256 qualifiedRepaid, uint256 dollarSecondsRepaid))",
   "event Borrowed(uint256 indexed loanId, uint256 indexed agentId, uint256 indexed sponsorId, uint256 principal, uint256 fee, uint64 dueAt, address to)",
+]);
+
+/**
+ * SeatVaultV5, a root (identity 8762) that backs lines with its owner's $PRIORS. It vouches nothing at a line's open and
+ * raises the pool's vouch only on `refresh`, by the agent's owner or by the pool delegate it recorded (`noteDelegate`,
+ * anyone may send it) at least 24 h before; its canBorrow, which the pool asks at every borrow, refuses a term over 10
+ * days and any caller but the owner until 24 h after it recorded that key.
+ */
+export const SEAT_VAULT_V5 = "0xC999014C6218EC41f0aE412d49AE8f2aA4c539fD" as const;
+export const SEAT_VAULT_V5_ROOT = 8762n;
+export const V5_MAX_TERM_DAYS = 10;
+export const V5_DELEGATE_WAIT_S = 86_400;
+export const V5_ABI = parseAbi([
+  "function refresh(uint256 id)",
+  "function noteDelegate(uint256 id)",
+  "function delegateOf(uint256 id) view returns (address who, uint64 at)",
 ]);
 
 /** Loan status 1 is active in CreditPoolV2. */

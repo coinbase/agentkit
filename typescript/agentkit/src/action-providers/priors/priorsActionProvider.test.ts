@@ -1,20 +1,32 @@
-import { promises as dnsPromises } from "node:dns";
-import { encodeAbiParameters, encodeEventTopics, encodeFunctionData, erc20Abi, Hex } from "viem";
+import dns, { promises as dnsPromises } from "node:dns";
+import { createServer } from "node:net";
+import {
+  decodeFunctionData,
+  encodeAbiParameters,
+  encodeEventTopics,
+  encodeFunctionData,
+  erc20Abi,
+  Hex,
+} from "viem";
 import { generatePrivateKey, privateKeyToAccount, PrivateKeyAccount } from "viem/accounts";
 import { x402Client } from "@x402/fetch";
 import { EvmWalletProvider } from "../../wallet-providers";
-import { POOL_ABI, PRIORS_POOL, USDG } from "./constants";
+import { POOL_ABI, PRIORS_POOL, SEAT_VAULT_V5, USDG, V5_ABI } from "./constants";
 import { usdgClient } from "./payment";
 import { priorsActionProvider } from "./priorsActionProvider";
 
 // The provider with a fake wallet whose signer is a fresh key (it signs here, never on a chain), and the real x402
-// client: what it signs, what it refuses. Sellers are fetch functions, so nothing leaves the machine.
+// client: what it signs, what it refuses. Sellers are fetch functions, so nothing leaves the machine (one test of the
+// provider's own fetch listens on 127.0.0.1 to show that no connection is made).
 
 const ACCOUNT = privateKeyToAccount(generatePrivateKey());
 const ME = ACCOUNT.address;
 const PAY_TO = "0x86727111a44084cc7a7c1c5d8ac4b0eca4d7db66";
 const STRANGER = "0x9999999999999999999999999999999999999999";
-const URL_ = "https://seller.example/check";
+// each test's own purchase: the provider keeps one record per wallet for the process, and every test pays from the
+// one wallet ME, so a payment an earlier test left that may still settle would be sent again for the same URL
+let URL_ = "https://seller.example/check";
+let purchases = 0;
 const CHAT = "https://models.example/v1/chat/completions";
 
 type Authorization = {
@@ -108,15 +120,24 @@ function wallet(
 ): Wallet {
   const sent: Array<{ to: string; data: string }> = [];
   const me = account.address;
-  const defaults: Record<string, unknown> = { ownerOf: me, getAgentWallet: me, isController: true };
+  // the agent's owner, declared wallet and pool control default to this wallet, and its line's backer to a root that
+  // is not SeatVaultV5's; a read given as a function answers from the call's arguments
+  const defaults: Record<string, unknown> = {
+    ownerOf: me,
+    getAgentWallet: me,
+    isController: true,
+    getAgent: { sponsor: 8646n },
+  };
   return {
     sent,
     getName: () => "fake",
     getAddress: () => me,
     getNetwork: () => ({ protocolFamily: "evm", chainId: "4663" }),
     toSigner: () => account,
-    readContract: async ({ functionName }: { functionName: string }) =>
-      functionName in reads ? reads[functionName] : defaults[functionName],
+    readContract: async ({ functionName, args }: { functionName: string; args?: unknown[] }) => {
+      const v = functionName in reads ? reads[functionName] : defaults[functionName];
+      return typeof v === "function" ? v(...(args ?? [])) : v;
+    },
     sendTransaction: async (tx: { to: string; data: string }) => {
       sent.push(tx);
       return `0x${String(sent.length).padStart(64, "0")}`;
@@ -141,7 +162,9 @@ function wallet(
   } as unknown as Wallet;
 }
 
-const AUTO = { autoBorrow: { perCall: "6", perDay: "10", hosts: ["models.example"] } };
+const AUTO = {
+  autoBorrow: { perCall: "6", perDay: "10", hosts: ["models.example"], agents: [437] },
+};
 const AGENT_OWNER = "0x00000000000000000000000000000000000a11ce";
 // the reads of a short wallet whose Autopay covers a 5 USDG loan: the agent's declared wallet, its plan on under the
 // owner (another account: AutoRepay v2 pays a wallet plan only from a declared key that is not the owner), limit 25
@@ -284,6 +307,7 @@ describe("PriorsActionProvider", () => {
   });
 
   beforeEach(() => {
+    URL_ = `https://seller.example/check?purchase=${++purchases}`;
     paid = [];
     probes = 0;
     nextPaid = null;
@@ -455,9 +479,11 @@ describe("PriorsActionProvider", () => {
         { extra: { name: "Global Dollar", version: "1", assetTransferMethod: "permit2" } },
       ]) {
         paid = [];
+        // a purchase of its own: the wallet's record holds the payment above for URL_
+        const url = `${URL_}&requirement=${encodeURIComponent(JSON.stringify(requirement))}`;
         const no = await priorsActionProvider(ask402("50000", requirement)).payX402WithCredit(
           wallet({ balanceOf: 1000000n }),
-          { url: URL_, agentId: 437, maxPrice: "0.10" },
+          { url, agentId: 437, maxPrice: "0.10" },
         );
         expect(no).toMatch(/asks for no USDG payment/);
         expect(paid).toEqual([]);
@@ -882,8 +908,8 @@ describe("PriorsActionProvider", () => {
   describe("autoBorrow", () => {
     it("checks the option at construction: an amount per call above 0, a day limit at least that, the hosts, no default host", () => {
       for (const [autoBorrow, why] of [
-        [{ perCall: "0", perDay: "10", hosts: ["models.example"] }, /perCall/],
-        [{ perCall: "6", perDay: "5", hosts: ["models.example"] }, /perDay/],
+        [{ perCall: "0", perDay: "10", hosts: ["models.example"], agents: [437] }, /perCall/],
+        [{ perCall: "6", perDay: "5", hosts: ["models.example"], agents: [437] }, /perDay/],
         [{ perCall: "6", perDay: "10" }, /hosts/],
         [{ perCall: "6", perDay: "10", hosts: [] }, /hosts/],
         [{ perCall: "6", perDay: "10", hosts: ["https://models.example/v1"] }, /hosts/],
@@ -994,7 +1020,9 @@ describe("PriorsActionProvider", () => {
     });
 
     it("never lets two calls at once both pass the day's limit, and gives a refused borrow's room back", async () => {
-      const options = { autoBorrow: { perCall: "6", perDay: "6", hosts: ["models.example"] } };
+      const options = {
+        autoBorrow: { perCall: "6", perDay: "6", hosts: ["models.example"], agents: [437] },
+      };
       const p = priorsActionProvider(ask402("20000"), options);
       const [a, b] = [wallet(covered()), wallet(covered())];
       const outs = await Promise.all(
@@ -1015,7 +1043,9 @@ describe("PriorsActionProvider", () => {
     });
 
     it("gives the day's room back when a read fails before anything is sent; a borrow whose sending began stays counted", async () => {
-      const options = { autoBorrow: { perCall: "6", perDay: "6", hosts: ["models.example"] } };
+      const options = {
+        autoBorrow: { perCall: "6", perDay: "6", hosts: ["models.example"], agents: [437] },
+      };
       const p = priorsActionProvider(ask402("20000"), options);
       const failing = wallet(covered());
       const read = failing.readContract;
@@ -1055,7 +1085,9 @@ describe("PriorsActionProvider", () => {
       expect(next.sent).toEqual([]);
     });
     it("says a borrow whose answer was lost was sent, with its hash, and keeps the day's room counted", async () => {
-      const options = { autoBorrow: { perCall: "6", perDay: "6", hosts: ["models.example"] } };
+      const options = {
+        autoBorrow: { perCall: "6", perDay: "6", hosts: ["models.example"], agents: [437] },
+      };
       const p = priorsActionProvider(ask402("20000"), options);
       const lost = receiptLost(covered());
       const out = await p.payX402WithCredit(lost, { url: CHAT, agentId: 437, maxPrice: "0.02" });
@@ -1076,7 +1108,9 @@ describe("PriorsActionProvider", () => {
     });
 
     it("gives the day's room back when the wallet's control is refused or unread, or the borrow reverted", async () => {
-      const options = { autoBorrow: { perCall: "6", perDay: "6", hosts: ["models.example"] } };
+      const options = {
+        autoBorrow: { perCall: "6", perDay: "6", hosts: ["models.example"], agents: [437] },
+      };
       const p = priorsActionProvider(ask402("20000"), options);
       const call = (w: Wallet) =>
         p.payX402WithCredit(w, { url: CHAT, agentId: 437, maxPrice: "0.02" });
@@ -1109,8 +1143,8 @@ describe("PriorsActionProvider", () => {
       });
       expect(w.sent).toEqual([borrowTx(5000000n, 14n * 86400n)]);
       for (const autoBorrow of [
-        { perCall: "5.0000001", perDay: "10", hosts: ["models.example"] },
-        { perCall: "5", perDay: "10.0000001", hosts: ["models.example"] },
+        { perCall: "5.0000001", perDay: "10", hosts: ["models.example"], agents: [437] },
+        { perCall: "5", perDay: "10.0000001", hosts: ["models.example"], agents: [437] },
       ])
         expect(() => priorsActionProvider(undefined, { autoBorrow })).toThrow(
           /more than 6 decimals/,
@@ -1183,7 +1217,7 @@ describe("PriorsActionProvider", () => {
 
       // a loan whose record cannot be read: nothing is borrowed, and the day's room comes back
       const q = priorsActionProvider(ask402("20000"), {
-        autoBorrow: { perCall: "6", perDay: "6", hosts: ["models.example"] },
+        autoBorrow: { perCall: "6", perDay: "6", hosts: ["models.example"], agents: [437] },
       });
       const unreadable = pool(covered(), [{ principal: 5000000n, issuedAt: undefined }]);
       expect(
@@ -1197,6 +1231,188 @@ describe("PriorsActionProvider", () => {
       const good = pool(covered());
       await q.payX402WithCredit(good, { url: `${CHAT}?u=2`, agentId: 437, maxPrice: "0.02" });
       expect(good.sent).toHaveLength(1); // the refused borrow's room came back
+    });
+
+    it("holds borrow_from_priors to its perCall, its perDay (the pay action's own count, and the pool's day) and its Autopay check; without autoBorrow it borrows as before", async () => {
+      const loans: Loan[] = [];
+      const w = pool(covered(), loans);
+      const p = priorsActionProvider(ask402("20000"), AUTO); // perCall 6, perDay 10
+      const over = await p.borrow(w, { agentId: 437, amount: "25", days: 7 });
+      expect(over).toMatch(
+        /25 USDG is above autoBorrow's limit of 6 USDG a call.*Nothing was borrowed/s,
+      );
+      expect(w.sent).toEqual([]);
+      // within it: borrowed for the days named, and counted in the day's 10
+      for (let i = 0; i < 2; i++)
+        expect(await p.borrow(w, { agentId: 437, amount: "5", days: 7 })).toMatch(
+          /^Borrowed 5 USDG/,
+        );
+      expect(w.sent).toEqual([borrowTx(5000000n, 7n * 86400n), borrowTx(5000000n, 7n * 86400n)]);
+      expect(await p.borrow(w, { agentId: 437, amount: "5", days: 7 })).toMatch(
+        /limit of 10 USDG a day has 0 left.*Nothing was borrowed/s,
+      );
+      expect(w.sent).toHaveLength(2);
+      // the manual borrows used the day's room: the pay action's auto-borrow finds none
+      expect(await p.payX402WithCredit(w, { url: CHAT, agentId: 437, maxPrice: "0.02" })).toMatch(
+        /limit of 10 USDG a day has 0 left/,
+      );
+      expect([w.sent.length, paid]).toEqual([2, []]);
+      // after a restart, the pool's day: the 10 it lent the agent today count
+      expect(
+        await priorsActionProvider(ask402("20000"), AUTO).borrow(w, {
+          agentId: 437,
+          amount: "5",
+          days: 7,
+        }),
+      ).toMatch(/the pool lent agent #437 10 USDG since 00:00 UTC.*Nothing was borrowed/s);
+      expect(w.sent).toHaveLength(2);
+      // one count with the pay action's auto-borrow, either way round (a pool that lists no loan: this process's count)
+      const six = {
+        autoBorrow: { perCall: "6", perDay: "6", hosts: ["models.example"], agents: [437] },
+      };
+      const q = priorsActionProvider(ask402("20000"), six);
+      const a = wallet(covered());
+      expect(await q.borrow(a, { agentId: 437, amount: "5", days: 7 })).toMatch(/^Borrowed 5 USDG/);
+      expect(await q.payX402WithCredit(a, { url: CHAT, agentId: 437, maxPrice: "0.02" })).toMatch(
+        /limit of 6 USDG a day has 1 left, after what this process borrowed today/,
+      );
+      expect(a.sent).toHaveLength(1);
+      const q2 = priorsActionProvider(ask402("20000"), six);
+      const b = wallet(covered());
+      await q2.payX402WithCredit(b, { url: CHAT, agentId: 437, maxPrice: "0.02" });
+      expect(b.sent).toHaveLength(1);
+      expect(await q2.borrow(b, { agentId: 437, amount: "5", days: 7 })).toMatch(
+        /limit of 6 USDG a day has 1 left, after what this process borrowed today/,
+      );
+      expect(b.sent).toHaveLength(1);
+      // Autopay not covering the loan: refused, nothing sent, and the room comes back
+      const r = priorsActionProvider(undefined, six);
+      const off = wallet(covered({ planOf: [25000000, AGENT_OWNER, false, false, false, 3] }));
+      expect(await r.borrow(off, { agentId: 437, amount: "5", days: 7 })).toMatch(
+        /Autopay is off.*Nothing was borrowed/s,
+      );
+      expect(off.sent).toEqual([]);
+      const on = wallet(covered());
+      expect(await r.borrow(on, { agentId: 437, amount: "5", days: 7 })).toMatch(
+        /^Borrowed 5 USDG/,
+      );
+      // no autoBorrow: no limits of the owner's to hold it, as before
+      const free = wallet({ quoteFee: [11666n, 0n, 0n, 0n] });
+      expect(
+        await priorsActionProvider().borrow(free, { agentId: 437, amount: "25", days: 7 }),
+      ).toMatch(/^Borrowed 25 USDG/);
+      expect(free.sent).toHaveLength(1);
+    });
+
+    it("holds the balance a manual borrow funds to autoBorrow's limits, so the pay action cannot spend a borrow past them", async () => {
+      // a wallet whose USDG grows by what each borrow it sends lends
+      const w = wallet(covered());
+      let balance = 0n;
+      const read = w.readContract;
+      w.readContract = (async (q: { functionName: string }) =>
+        q.functionName === "balanceOf" ? balance : read(q)) as Wallet["readContract"];
+      const send = w.sendTransaction;
+      w.sendTransaction = (async (tx: { to: string; data: string }) => {
+        if (tx.to === PRIORS_POOL)
+          balance += decodeFunctionData({ abi: POOL_ABI, data: tx.data as Hex })
+            .args?.[1] as bigint;
+        return send(tx);
+      }) as Wallet["sendTransaction"];
+      const p = priorsActionProvider(ask402("20000000"), AUTO); // the seller asks 20 USDG; perCall 6, perDay 10
+      // a manual borrow of 25 into the wallet, then a payment of 20 from it to a host autoBorrow does not list
+      expect(await p.borrow(w, { agentId: 437, amount: "25", days: 7 })).toMatch(
+        /above autoBorrow's limit of 6 USDG a call/,
+      );
+      const out = await p.payX402WithCredit(w, { url: URL_, agentId: 437, maxPrice: "20" });
+      expect(out).toMatch(/holds 0 USDG, short of 20.*Nothing was borrowed or paid/s);
+      expect([w.sent, paid, balance]).toEqual([[], [], 0n]);
+      // within the limits the manual borrows fund at most the day's 10
+      expect(await p.borrow(w, { agentId: 437, amount: "6", days: 7 })).toMatch(/^Borrowed 6 USDG/);
+      expect(await p.borrow(w, { agentId: 437, amount: "6", days: 7 })).toMatch(
+        /limit of 10 USDG a day has 4 left/,
+      );
+      expect(balance).toBe(6000000n);
+    });
+
+    // one wallet, the declared wallet of agents #437 and #438 (plans on, limit 25), its approval to AutoRepay 6 USDG;
+    // agent `holder` has one open loan due 5.05 USDG, issued two days ago (outside today's perDay)
+    const AUTO2 = {
+      autoBorrow: { perCall: "6", perDay: "10", hosts: ["models.example"], agents: [437, 438] },
+    };
+    const twoAgents = (holder: number, o: Record<string, unknown> = {}) =>
+      covered({
+        allowance: 6000000n,
+        loansOf: (id: bigint) => (BigInt(id) === BigInt(holder) ? [70001n] : []),
+        getLoan: () => ({
+          agentId: BigInt(holder),
+          sponsorId: 8646n,
+          principal: 5000000n,
+          fee: 50000n,
+          status: 1,
+          owner: AGENT_OWNER,
+          issuedAt: BigInt(Math.floor(Date.now() / 1000) - 2 * 86400),
+        }),
+        ...o,
+      });
+
+    it("counts in the Autopay check the open loans of every agent in autoBorrow.agents whose plan this wallet holds, against its one approval", async () => {
+      const w = wallet(twoAgents(437));
+      const out = await priorsActionProvider(ask402("5000000"), AUTO2).payX402WithCredit(w, {
+        url: CHAT,
+        agentId: 438,
+        maxPrice: "5",
+      });
+      expect(out).toMatch(/open loans already need 5\.05 USDG/);
+      expect([w.sent, paid]).toEqual([[], []]);
+      // a listed agent whose plan on this wallet is off is not repaid from its approval: its loan does not count
+      const off = wallet(
+        twoAgents(437, {
+          planOf: (_w: string, id: bigint) => [
+            25000000,
+            AGENT_OWNER,
+            BigInt(id) !== 437n,
+            false,
+            false,
+            3,
+          ],
+        }),
+      );
+      await priorsActionProvider(ask402("5000000"), AUTO2).payX402WithCredit(off, {
+        url: CHAT,
+        agentId: 438,
+        maxPrice: "5",
+      });
+      expect(off.sent).toHaveLength(1); // borrowed: the approval covers #438's loan alone
+    });
+
+    it("needs autoBorrow.agents, and borrows only for an agent listed there; the list is checked at construction", async () => {
+      const bare = { autoBorrow: { perCall: "6", perDay: "10", hosts: ["models.example"] } };
+      const w = wallet(covered());
+      const unset = await priorsActionProvider(ask402("5000000"), bare).payX402WithCredit(w, {
+        url: CHAT,
+        agentId: 437,
+        maxPrice: "5",
+      });
+      const held = await priorsActionProvider(undefined, bare).borrow(w, {
+        agentId: 437,
+        amount: "5",
+        days: 7,
+      });
+      const unlisted = await priorsActionProvider(ask402("5000000"), AUTO2).payX402WithCredit(w, {
+        url: CHAT,
+        agentId: 999,
+        maxPrice: "5",
+      });
+      expect(unset).toMatch(/autoBorrow\.agents/);
+      expect(held).toMatch(/autoBorrow\.agents/);
+      expect(unlisted).toMatch(/agent #999 is not one/);
+      expect([w.sent, paid]).toEqual([[], []]);
+      for (const agents of [[], ["437"], [0], [1.5]])
+        expect(() =>
+          priorsActionProvider(undefined, {
+            autoBorrow: { ...bare.autoBorrow, agents: agents as number[] },
+          }),
+        ).toThrow(/autoBorrow\.agents/);
     });
   });
 
@@ -1331,6 +1547,196 @@ describe("PriorsActionProvider", () => {
       const bo = await priorsActionProvider().borrow(b, { agentId: 437, amount: "5", days: 7 });
       expect(bo).toMatch(/reverted/);
       expect(bo).not.toMatch(/^Borrowed/);
+    });
+
+    it("names a repay or its USDG approval whose receipt never came with its transaction, as one that may have gone through", async () => {
+      const lost = (async () => {
+        throw new Error("timeout exceeded");
+      }) as Wallet["waitForTransactionReceipt"];
+      const loan = { agentId: 437n, principal: 5000000n, fee: 11666n, owner: ME, status: 1 };
+      // the repay's receipt lost (the approval already in place)
+      const r = wallet({ getLoan: loan, balanceOf: 6000000n, allowance: 6000000n });
+      r.waitForTransactionReceipt = lost;
+      const out = await priorsActionProvider().repay(r, { loanId: 50900 });
+      expect(r.sent).toHaveLength(1);
+      expect(out).toMatch(
+        /^Error: the repay of loan #50900 \(5\.011666 USDG\) was sent \(transaction 0x0{63}1\) and its answer was lost \(Error: timeout exceeded\), so it may have repaid the loan: check that transaction before calling again/,
+      );
+      // the approval's receipt lost: the repay is not sent, and the answer names the approval
+      const a = wallet({ getLoan: loan, balanceOf: 6000000n, allowance: 0n });
+      a.waitForTransactionReceipt = lost;
+      const ao = await priorsActionProvider().repay(a, { loanId: 50900 });
+      expect(a.sent).toEqual([
+        {
+          to: USDG,
+          data: encodeFunctionData({
+            abi: erc20Abi,
+            functionName: "approve",
+            args: [PRIORS_POOL, 5011666n],
+          }),
+        },
+      ]);
+      expect(ao).toMatch(
+        /^Error: the USDG approval of 5\.011666 USDG for loan #50900's repay was sent \(transaction 0x0{63}1\) and its answer was lost \(Error: timeout exceeded\), so it may have gone through\. The repay was not sent: nothing was repaid\. Check that transaction before calling again/,
+      );
+      // the approval mined, the repay's receipt lost: the repay's own transaction is named
+      const b = wallet({ getLoan: loan, balanceOf: 6000000n, allowance: 0n });
+      const wait = b.waitForTransactionReceipt;
+      b.waitForTransactionReceipt = (async (h: Hex) =>
+        b.sent.length === 1 ? wait(h) : lost(h)) as Wallet["waitForTransactionReceipt"];
+      const bo = await priorsActionProvider().repay(b, { loanId: 50900 });
+      expect(b.sent).toHaveLength(2);
+      expect(bo).toMatch(
+        /the repay of loan #50900 \(5\.011666 USDG\) was sent \(transaction 0x0{63}2\).*may have repaid the loan/s,
+      );
+    });
+  });
+
+  describe("one record per wallet for the process", () => {
+    const nextTick = () => new Promise(resolve => setImmediate(resolve));
+
+    it("sends again through another provider object a purchase whose paid answer was lost through one, never signs it again", async () => {
+      const url = `${URL_}&lost=1`;
+      nextPaid = dropped;
+      const first = await priorsActionProvider(ask402("50000")).payX402WithCredit(
+        wallet({ balanceOf: 1000000n }),
+        { url, agentId: 437, maxPrice: "0.05" },
+      );
+      expect(first).toMatch(/the connection was lost/);
+      const other = await priorsActionProvider(ask402("50000")).payX402WithCredit(
+        wallet({ balanceOf: 1000000n }),
+        { url, agentId: 437, maxPrice: "0.05" },
+      );
+      expect(other).toMatch(/No new payment was signed/);
+      expect(paid).toHaveLength(2);
+      expect(new Set(paid.map(p => p.authorization.nonce)).size).toBe(1); // one authorization, sent twice
+    });
+
+    it("runs a wallet's money calls one at a time across two provider objects", async () => {
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      nextPaid = (() => gate.then(() => new Response("the data", { status: 200 }))) as unknown as (
+        r: Request,
+      ) => Response;
+      const payer = wallet({ balanceOf: 1000000n });
+      const repayer = wallet({
+        getLoan: { agentId: 437n, principal: 5000000n, fee: 11666n, owner: ME, status: 1 },
+        balanceOf: 6000000n,
+        allowance: 0n,
+      });
+      const pay = priorsActionProvider(ask402("50000")).payX402WithCredit(payer, {
+        url: URL_,
+        agentId: 437,
+        maxPrice: "0.05",
+      });
+      for (let i = 0; i < 200 && paid.length === 0; i++) await nextTick();
+      expect(paid).toHaveLength(1); // the payment is out, its answer held
+      const repay = priorsActionProvider().repay(repayer, { loanId: 50900 });
+      for (let i = 0; i < 50; i++) await nextTick();
+      expect(repayer.sent).toEqual([]); // the other object's repay waits for the wallet's call under way
+      release();
+      expect(await pay).toMatch(/Paid 0\.05 USDG/);
+      expect(await repay).toMatch(/Repaid Priors loan #50900/);
+      expect(repayer.sent).toHaveLength(2);
+    });
+  });
+
+  describe("the provider's own fetch", () => {
+    it("checks the address again when it connects: a name that resolves public to the check and private when connecting is refused, and no connection is made", async () => {
+      let connections = 0;
+      const server = createServer(s => {
+        connections++;
+        s.destroy();
+      });
+      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+      const port = (server.address() as { port: number }).port;
+      // the check's lookup (dns.promises) answers a public address, as beforeAll stubs it; the connection's 127.0.0.1
+      const lookup = jest.spyOn(dns, "lookup").mockImplementation(((
+        _host: string,
+        options: unknown,
+        cb?: (...a: unknown[]) => void,
+      ) => {
+        const done = (typeof options === "function" ? options : cb) as (...a: unknown[]) => void;
+        const all = typeof options === "object" && (options as { all?: boolean })?.all;
+        return all ? done(null, [{ address: "127.0.0.1", family: 4 }]) : done(null, "127.0.0.1", 4);
+      }) as never);
+      try {
+        const out = await priorsActionProvider().payX402WithCredit(wallet(covered()), {
+          url: `https://rebind.example:${port}/x`,
+          agentId: 437,
+          maxPrice: "0.05",
+        });
+        expect(connections).toBe(0);
+        expect(out).toMatch(/private, loopback or link-local address when connecting/);
+        expect(out).toMatch(/Nothing was fetched or paid/);
+      } finally {
+        lookup.mockRestore();
+        server.close();
+      }
+    });
+  });
+
+  describe("SeatVaultV5", () => {
+    // SeatVaultV5 (root #8762) lends for at most 10 days, and to a key that is not the agent's owner only from 24 hours
+    // after it recorded that key (noteDelegate); its vouch rises on refresh
+    const v5Tx = (functionName: "refresh" | "noteDelegate") => ({
+      to: SEAT_VAULT_V5,
+      data: encodeFunctionData({ abi: V5_ABI, functionName, args: [437n] }),
+    });
+    const onV5 = (o: Record<string, unknown> = {}) =>
+      covered({
+        getAgent: { sponsor: 8762n },
+        delegateOf: [ME, BigInt(Math.floor(Date.now() / 1000) - 2 * 86400)],
+        ...o,
+      });
+
+    it("auto-borrows from a key V5 recorded over 24 h ago: the line is refreshed, then borrowed for 10 days, V5's longest", async () => {
+      const w = wallet(onV5());
+      await priorsActionProvider(ask402("20000"), AUTO).payX402WithCredit(w, {
+        url: CHAT,
+        agentId: 437,
+        maxPrice: "0.02",
+      });
+      expect(w.sent).toEqual([v5Tx("refresh"), borrowTx(5000000n, 10n * 86400n)]);
+      expect(paid).toHaveLength(1);
+    });
+
+    it("refuses borrow_from_priors over 10 days before anything is sent; the owner's key refreshes the line, then borrows", async () => {
+      const w = wallet(onV5());
+      expect(
+        await priorsActionProvider().borrow(w, { agentId: 437, amount: "5", days: 30 }),
+      ).toMatch(/SeatVaultV5, which lends for at most 10 days/);
+      expect(w.sent).toEqual([]);
+      const owner = wallet({ getAgent: { sponsor: 8762n }, quoteFee: [11666n, 0n, 0n, 0n] });
+      await priorsActionProvider().borrow(owner, { agentId: 437, amount: "5", days: 7 });
+      expect(owner.sent).toEqual([v5Tx("refresh"), borrowTx(5000000n, 7n * 86400n)]);
+    });
+
+    it("records a key V5 has not recorded (noteDelegate) and borrows nothing yet; sends nothing from one recorded under 24 h ago; each answer says from when it can borrow", async () => {
+      const fresh = wallet(
+        onV5({ delegateOf: ["0x0000000000000000000000000000000000000000", 0n] }),
+      );
+      const a = await priorsActionProvider(ask402("20000"), AUTO).payX402WithCredit(fresh, {
+        url: CHAT,
+        agentId: 437,
+        maxPrice: "0.02",
+      });
+      expect(fresh.sent).toEqual([v5Tx("noteDelegate")]);
+      expect(a).toMatch(/recorded now, transaction 0x/);
+      expect(a).toMatch(/this key can borrow from \d{4}-\d\d-\d\dT/);
+      const recent = wallet(
+        onV5({ delegateOf: [ME, BigInt(Math.floor(Date.now() / 1000) - 3600)] }),
+      );
+      const b = await priorsActionProvider(ask402("20000"), AUTO).payX402WithCredit(recent, {
+        url: CHAT,
+        agentId: 437,
+        maxPrice: "0.02",
+      });
+      expect(recent.sent).toEqual([]);
+      expect(b).toMatch(/this key can borrow from \d{4}-\d\d-\d\dT/);
+      expect(paid).toEqual([]); // nothing paid either
     });
   });
 });
