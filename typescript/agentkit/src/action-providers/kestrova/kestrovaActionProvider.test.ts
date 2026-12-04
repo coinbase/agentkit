@@ -1,4 +1,5 @@
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
+import { x402Client } from "@x402/fetch";
 import { EvmWalletProvider, WalletProvider } from "../../wallet-providers";
 import { kestrovaActionProvider, matchesPinnedTerms } from "./kestrovaActionProvider";
 import { KESTROVA_PAYMENT_TERMS } from "./constants";
@@ -209,6 +210,32 @@ describe("KestrovaActionProvider", () => {
     expect(payload.accepted.payTo).toBe(BASE.payTo);
     expect(payload.payload.authorization.to.toLowerCase()).toBe(BASE.payTo.toLowerCase());
     expect(payload.payload.authorization.value).toBe("250000");
+  });
+
+  it("caps every payment with x402 spend controls at maxPaymentUsdc", async () => {
+    const spy = jest.spyOn(x402Client.prototype, "setSpendControls");
+    fetchMock
+      .mockResolvedValueOnce(paymentRequired([baseTerms()], "u"))
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
+    await kestrovaActionProvider({ maxPaymentUsdc: 0.5 }).buyScan(localEvmWallet(), {
+      sources: { "A.sol": "x" },
+      tier: "findings",
+    });
+    expect(spy).toHaveBeenCalledWith({ maxAmountPerPayment: 0.5 });
+    spy.mockRestore();
+  });
+
+  it("fails closed without any request when maxPaymentUsdc is invalid", async () => {
+    const result = JSON.parse(
+      await kestrovaActionProvider({ maxPaymentUsdc: Number.NaN }).buyScan(localEvmWallet(), {
+        sources: { "A.sol": "x" },
+        tier: "findings",
+      }),
+    );
+    expect(result.success).toBe(false);
+    expect(result.doNotPayAgain).toBe(false);
+    expect(result.message).toContain("Invalid maxPaymentUsdc");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("tells the agent not to pay again when a payment was made but the outcome is unclear", async () => {

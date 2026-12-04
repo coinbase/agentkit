@@ -396,12 +396,19 @@ detection. Use only within a spending limit the user approved; failed checks are
    * Creates an x402 client for the wallet.
    *
    * @param walletProvider - An EVM or SVM wallet provider
-   * @returns The x402 client
+   * @returns The x402 client, capped at maxPaymentUsdc per payment
    */
   private async createClient(
     walletProvider: EvmWalletProvider | SvmWalletProvider,
   ): Promise<x402Client> {
+    if (!Number.isFinite(this.maxPaymentUsdc) || this.maxPaymentUsdc < 0) {
+      throw new Error(
+        `Invalid maxPaymentUsdc "${this.maxPaymentUsdc}": must be a non-negative finite number`,
+      );
+    }
     const client = new x402Client();
+    // Same cap as the x402 action provider: enforced by x402 on the requirements actually signed.
+    client.setSpendControls({ maxAmountPerPayment: this.maxPaymentUsdc });
     if (walletProvider instanceof EvmWalletProvider) {
       const account = walletProvider.toSigner();
       const signer = {
