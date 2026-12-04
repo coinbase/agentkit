@@ -63,20 +63,121 @@ export const TerenoGetPredictionEvidenceSchema = z
       .string()
       .min(5)
       .max(2000)
-      .describe("Prediction market question or proposition to fetch machine-readable evidence for"),
+      .describe(
+        "Prediction market question, proposition, or Kalshi KX* ticker to audit resolution rules and evidence for",
+      ),
     market: z
       .string()
       .optional()
       .describe(
-        "Optional prediction market venue identifier (e.g., 'polymarket', 'kalshi', 'omen')",
+        "Optional prediction market venue identifier ('polymarket', 'kalshi', 'cross-venue', or 'omen')",
       ),
     marketUrl: z
       .string()
       .url()
       .optional()
-      .describe("Optional URL of the market proposition for resolution rule extraction"),
+      .describe(
+        "Optional Polymarket or Kalshi URL for live contract rule extraction and dispute-risk auditing",
+      ),
   })
   .strict();
+
+/**
+ * Valid evidence aspects for Tereno Economic Entity Intelligence (`entity.evidence`).
+ */
+export const TerenoEntityEvidenceAspectEnum = z.enum([
+  "identity",
+  "corporate_structure",
+  "sanctions_watchlists",
+  "material_events",
+  "prediction_exposure",
+  "digital_footprint",
+  "onchain_exposure",
+]);
+
+/**
+ * Input schema for Tereno Economic Entity Intelligence (`entity.evidence`) query.
+ */
+export const TerenoGetEntityEvidenceSchema = z
+  .object({
+    query: z
+      .string()
+      .min(2)
+      .max(200)
+      .optional()
+      .describe("Entity name or free-text identifier (e.g., 'NVIDIA', 'Coinbase', 'Uniswap Labs')"),
+    canonicalEntityId: z
+      .string()
+      .regex(
+        /^ent:(lei:[A-Z0-9]{20}|cik:[0-9]{10}|domain:[a-z0-9.-]+|base:0x[a-f0-9]{40}|qid:Q[0-9]+)$/,
+        "Invalid canonicalEntityId format",
+      )
+      .optional()
+      .describe("Optional canonical Tereno entity ID (e.g., 'ent:lei:549300S4KLFTLO7GSQ80')"),
+    lei: z
+      .string()
+      .regex(/^[A-Z0-9]{18}[0-9]{2}$/, "Invalid 20-character GLEIF LEI")
+      .optional()
+      .describe("Optional 20-character GLEIF Legal Entity Identifier (LEI)"),
+    cik: z
+      .string()
+      .regex(/^[0-9]{1,10}$/, "Invalid SEC EDGAR CIK")
+      .optional()
+      .describe("Optional SEC EDGAR Central Index Key (CIK)"),
+    ticker: z
+      .string()
+      .regex(/^[A-Z0-9.-]{1,12}$/, "Invalid ticker symbol")
+      .optional()
+      .describe("Optional public equity or asset ticker symbol (e.g., 'NVDA', 'COIN')"),
+    domain: z
+      .string()
+      .min(3)
+      .max(253)
+      .optional()
+      .describe("Optional registrable domain name (e.g., 'nvidia.com', 'uniswap.org')"),
+    address: addressSchema
+      .optional()
+      .describe("Optional Base contract or issuer address associated with the entity"),
+    jurisdiction: z
+      .string()
+      .min(2)
+      .max(16)
+      .optional()
+      .describe("Optional ISO jurisdiction hint (e.g., 'US', 'GB', 'EU')"),
+    aspects: z
+      .array(TerenoEntityEvidenceAspectEnum)
+      .min(1)
+      .max(7)
+      .optional()
+      .describe(
+        "Optional list of evidence aspects to resolve (defaults to identity, corporate_structure, sanctions_watchlists, material_events, prediction_exposure)",
+      ),
+    objective: z
+      .enum(["trading", "prediction_market", "procurement", "compliance", "research", "other"])
+      .optional()
+      .describe("Optional caller objective for telemetry and policy framing"),
+    allowAmbiguous: z
+      .boolean()
+      .optional()
+      .describe("Whether to return candidate matches when the entity resolution is ambiguous"),
+  })
+  .strict()
+  .refine(
+    data =>
+      Boolean(
+        data.query ||
+          data.canonicalEntityId ||
+          data.lei ||
+          data.cik ||
+          data.ticker ||
+          data.domain ||
+          data.address,
+      ),
+    {
+      message:
+        "At least one entity identifier is required (query, canonicalEntityId, lei, cik, ticker, domain, or address)",
+    },
+  );
 
 /**
  * Input schema for Tereno quote capability action.

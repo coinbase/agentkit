@@ -1,6 +1,6 @@
 # Tereno Action Provider
 
-This directory contains the **TerenoActionProvider** implementation, which provides pre-action onchain verification, token launch exit simulation, holder concentration analysis, contract bytecode auditing, and prediction market evidence on Base over **x402** micropayments.
+This directory contains the **TerenoActionProvider** implementation, which provides pre-action onchain verification, token launch exit simulation, holder concentration analysis, contract bytecode auditing, prediction market evidence, and economic entity intelligence on Base over **x402** micropayments.
 
 ## Directory Structure
 
@@ -44,7 +44,8 @@ const provider = terenoActionProvider({
 - `check_contract` (`contract.guard`): Audits executable runtime bytecode, EIP-1967 proxy implementation slots, pause status, and static selector flags on Base (`$0.01` cache hit / `$0.02–$0.03` fresh).
 - `get_token_metadata` (`token.metadata`): Retrieves verified ERC-20 `name`, `symbol`, `decimals`, and block-fresh `totalSupply` on Base (`$0.01` cache hit / `$0.02–$0.03` fresh).
 - `get_chain_snapshot` (`chain.snapshot`): Returns latest Base block number, timestamp, base fee, and suggested gas parameters (`$0.01` cache hit / `$0.02` fresh).
-- `get_prediction_evidence` (`prediction.evidence`): Audits prediction market resolution rules, oracle dispute risk, and sourced evidence (`$0.01` cache hit / `$0.02–$0.05` fresh).
+- `get_prediction_evidence` (`prediction.evidence`): Audits prediction market resolution rules, Kalshi CFTC contract terms, Polymarket UMA dispute risk, cross-venue rule divergence, and sourced evidence (`$0.01` cache hit / `$0.02` partial / `$0.05` fresh).
+- `get_entity_evidence` (`entity.evidence`): Resolves companies, protocols, issuers, or counterparties across GLEIF LEI, SEC EDGAR filings, mandatory OFAC/UK/EU/UN sanctions screening, corporate structure, and Polymarket/Kalshi exposure into reusable Context Graph evidence units (`$0.01` cache hit / `$0.025` partial unit reuse / `$0.06` cold).
 
 ### Free Discovery & Cooperative Seeding Actions
 

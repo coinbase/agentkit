@@ -12,6 +12,7 @@ import {
   TerenoGetTokenMetadataSchema,
   TerenoGetChainSnapshotSchema,
   TerenoGetPredictionEvidenceSchema,
+  TerenoGetEntityEvidenceSchema,
   TerenoQuoteContractGuardSchema,
   TerenoListCapabilitiesSchema,
   TerenoListBountiesSchema,
@@ -40,7 +41,7 @@ export interface TerenoActionProviderConfig {
 /**
  * TerenoActionProvider gives AI agents on Base sub-second, pre-action verification,
  * exit simulation, holder cluster analysis, contract risk auditing, token metadata,
- * and prediction evidence over x402 micropayments.
+ * prediction market evidence, and economic entity intelligence over x402 micropayments.
  */
 export class TerenoActionProvider extends ActionProvider<EvmWalletProvider> {
   private readonly config: Required<Pick<TerenoActionProviderConfig, "baseUrl" | "maxPriceUsd">> &
@@ -82,14 +83,13 @@ export class TerenoActionProvider extends ActionProvider<EvmWalletProvider> {
     try {
       const client = this.getClient(walletProvider);
       const result = await client.invokeCapability({
-        capabilityId: "token.launch.guard" as never,
+        capabilityId: "token.launch.guard",
         address: args.address,
-      } as never);
+      });
       return JSON.stringify(result, null, 2);
     } catch (error) {
       return JSON.stringify({
-        error:
-          error instanceof Error ? error.message : "Failed to verify token launch with Tereno",
+        error: error instanceof Error ? error.message : "Failed to verify token launch with Tereno",
       });
     }
   }
@@ -115,9 +115,9 @@ export class TerenoActionProvider extends ActionProvider<EvmWalletProvider> {
     try {
       const client = this.getClient(walletProvider);
       const result = await client.invokeCapability({
-        capabilityId: "token.holders.guard" as never,
+        capabilityId: "token.holders.guard",
         address: args.address,
-      } as never);
+      });
       return JSON.stringify(result, null, 2);
     } catch (error) {
       return JSON.stringify({
@@ -227,8 +227,9 @@ export class TerenoActionProvider extends ActionProvider<EvmWalletProvider> {
    */
   @CreateAction({
     name: "get_prediction_evidence",
-    description: `Retrieve sourced, machine-readable evidence for prediction market propositions (e.g., Polymarket, Kalshi).
-    Evaluates evidence sources, confidence, and timestamp bounds. Settles via x402 in USDC ($0.01 hit / $0.05 fresh).`,
+    description: `Retrieve sourced, machine-readable evidence and oracle dispute-risk audits for prediction market propositions
+    (Polymarket UMA Optimistic Oracle, Kalshi CFTC contract rules & KX* tickers, or cross-venue rule divergence).
+    Settles via x402 in USDC ($0.01 hit / $0.02 partial / $0.05 fresh).`,
     schema: TerenoGetPredictionEvidenceSchema,
   })
   async getPredictionEvidence(
@@ -248,6 +249,39 @@ export class TerenoActionProvider extends ActionProvider<EvmWalletProvider> {
           error instanceof Error
             ? error.message
             : "Failed to fetch prediction evidence from Tereno",
+      });
+    }
+  }
+
+  /**
+   * Resolve economic entity intelligence across public registries, sanctions lists, and prediction venues.
+   *
+   * @param walletProvider - The wallet provider executing the action.
+   * @param args - Entity identifiers (query, ticker, domain, lei, cik, canonicalEntityId, or address) and optional aspects.
+   * @returns JSON string containing factual assessment, policy assessment, sanctions screening, and Context Graph units.
+   */
+  @CreateAction({
+    name: "get_entity_evidence",
+    description: `Resolve any company, protocol, issuer, or counterparty across GLEIF LEI, SEC EDGAR filings,
+    mandatory OFAC/UK/EU/UN sanctions screening, corporate structure, and Polymarket/Kalshi exposure into reusable
+    Context Graph evidence units. Settles via x402 in USDC ($0.01 hit / $0.025 partial unit reuse / $0.06 cold).`,
+    schema: TerenoGetEntityEvidenceSchema,
+  })
+  async getEntityEvidence(
+    walletProvider: EvmWalletProvider,
+    args: z.infer<typeof TerenoGetEntityEvidenceSchema>,
+  ): Promise<string> {
+    try {
+      const client = this.getClient(walletProvider);
+      const result = await client.invokeCapability({
+        capabilityId: "entity.evidence",
+        ...args,
+      } as never);
+      return JSON.stringify(result, null, 2);
+    } catch (error) {
+      return JSON.stringify({
+        error:
+          error instanceof Error ? error.message : "Failed to fetch entity evidence from Tereno",
       });
     }
   }

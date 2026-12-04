@@ -633,7 +633,11 @@ const agent = createAgent({
 </tr>
 <tr>
     <td width="200"><code>tereno_get_prediction_evidence</code></td>
-    <td width="768">Fetches machine-readable evidence and proposition verification for prediction markets.</td>
+    <td width="768">Fetches machine-readable evidence, Kalshi CFTC / Polymarket UMA oracle dispute audits, and cross-venue rule divergence for prediction markets.</td>
+</tr>
+<tr>
+    <td width="200"><code>tereno_get_entity_evidence</code></td>
+    <td width="768">Resolves economic entity intelligence across GLEIF LEI, SEC EDGAR, mandatory OFAC/UK/EU/UN sanctions screening, corporate relations, and prediction-market exposure.</td>
 </tr>
 <tr>
     <td width="200"><code>tereno_quote_contract_guard</code></td>
