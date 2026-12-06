@@ -170,3 +170,55 @@ export interface StateResponse {
   as_of: string;
   measured: Record<string, MeasuredFigure | undefined>;
 }
+
+/**
+ * Response of GET /api/seller (only the fields this provider reads).
+ */
+export interface SellerResponse {
+  as_of: string;
+  address: string;
+  window?: { from: string | null; to: string | null; read_to: string | null };
+  listed?: {
+    value: boolean;
+    service_host?: string | null;
+    first_listed?: string | null;
+    last_listed?: string | null;
+  };
+  paid?: {
+    payments: number;
+    paying_wallets: number;
+    days_with_payments: number;
+    wallets_that_came_back_another_day: number;
+  };
+  price?: {
+    most_common_usd: number;
+    share_at_most_common: number;
+    median_usd: number;
+    largest_usd: number;
+    distinct_amounts: number;
+  } | null;
+  your_amount?: {
+    usd: number;
+    payments_of_exactly_this_amount: number;
+    times_the_most_common: number | null;
+    above_the_largest_seen: boolean | null;
+  } | null;
+  host_check?: {
+    match: string;
+    site: string;
+    this_address_listed_under: string | null;
+    site_addresses_listed: number;
+    reading: string;
+  };
+  reading?: string;
+  error?: string;
+}
+
+/**
+ * Response of GET /api/planted (only the fields this provider reads).
+ */
+export interface PlantedResponse {
+  as_of: string;
+  planted: boolean | null;
+  error?: string;
+}

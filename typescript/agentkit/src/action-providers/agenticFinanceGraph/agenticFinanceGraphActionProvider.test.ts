@@ -1,5 +1,5 @@
 import { agenticFinanceGraphActionProvider } from "./agenticFinanceGraphActionProvider";
-import { CheckAgentSchema, CheckPayeeSchema } from "./schemas";
+import { CheckAgentSchema, CheckPayeeSchema, CheckX402PaymentSchema } from "./schemas";
 import { Network } from "../../network";
 import { ActionProvider } from "../actionProvider";
 
@@ -365,11 +365,11 @@ describe("AgenticFinanceGraphActionProvider", () => {
 
   describe("checkPayee", () => {
     it("returns who paid an address, and whether it is a ranked agent's wallet", async () => {
-      fetchMock.mockImplementation(async (url: string) =>
-        url.includes("/api/counterparty")
-          ? respond(200, COUNTERPARTY)
-          : respond(200, { as_of: "t", ranked: true, agent: { ...RANKED_AGENT, liveness: 8 } }),
-      );
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.includes("/api/counterparty")) return respond(200, COUNTERPARTY);
+        if (url.includes("/api/planted")) return respond(200, { as_of: "t", planted: false });
+        return respond(200, { as_of: "t", ranked: true, agent: { ...RANKED_AGENT, liveness: 8 } });
+      });
 
       const result = JSON.parse(
         await agenticFinanceGraphActionProvider().checkPayee({ payee: PAYEE }),
@@ -378,7 +378,9 @@ describe("AgenticFinanceGraphActionProvider", () => {
       expect(requestedPaths().sort()).toEqual([
         `/api/agents?q=${PAYEE}`,
         `/api/counterparty?address=${PAYEE}`,
+        `/api/planted?address=${PAYEE}`,
       ]);
+      expect(result.planted_copy).toBe(false);
       expect(result.paid_by_registered_agents).toEqual({
         counted_payments: 1402,
         distinct_agents: 180,
@@ -474,6 +476,209 @@ describe("AgenticFinanceGraphActionProvider", () => {
 
       expect(result.found).toBe(true);
       expect(result.is_ranked_agent_wallet).toBeNull();
+      expect(result.planted_copy).toBeNull();
+    });
+
+    it("warns when the address is a planted look-alike", async () => {
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.includes("/api/counterparty")) return respond(200, COUNTERPARTY);
+        if (url.includes("/api/planted")) return respond(200, { as_of: "t", planted: true });
+        return respond(200, { as_of: "t", ranked: false, agent: null });
+      });
+
+      const result = JSON.parse(
+        await agenticFinanceGraphActionProvider().checkPayee({ payee: PAYEE }),
+      );
+
+      expect(result.planted_copy).toBe(true);
+      expect(result.summary).toMatch(/^Warning: this address was planted as a look-alike/);
+    });
+  });
+
+  describe("checkX402Payment", () => {
+    const RESOURCE = "https://api.example.com/x402/data";
+    const SELLER = {
+      ok: true,
+      as_of: "2026-12-06T07:30:00.000Z",
+      address: PAYEE,
+      window: { from: "2026-12-03", to: "2026-12-06", read_to: "2026-12-06T06:52:00.000Z" },
+      listed: { value: true, service_host: "api.example.com", first_listed: "2026-10-01" },
+      paid: {
+        payments: 1200,
+        paying_wallets: 90,
+        days_with_payments: 4,
+        wallets_that_came_back_another_day: 40,
+      },
+      price: {
+        most_common_usd: 0.01,
+        share_at_most_common: 0.9,
+        median_usd: 0.01,
+        largest_usd: 0.05,
+        distinct_amounts: 3,
+      },
+      your_amount: {
+        usd: 0.01,
+        payments_of_exactly_this_amount: 1080,
+        times_the_most_common: 1,
+        above_the_largest_seen: false,
+      },
+      host_check: {
+        match: "listed_for_this_site",
+        site: "api.example.com",
+        this_address_listed_under: "api.example.com",
+        site_addresses_listed: 1,
+        reading: "The directory lists this address as a pay-to of api.example.com.",
+      },
+    };
+
+    it("confirms a payTo listed for the site and compares the amount with the usual price", async () => {
+      fetchMock.mockImplementation(async (url: string) =>
+        url.includes("/api/planted")
+          ? respond(200, { as_of: "t", planted: false })
+          : respond(200, SELLER),
+      );
+
+      const result = JSON.parse(
+        await agenticFinanceGraphActionProvider().checkX402Payment({
+          payTo: PAYEE,
+          resource: RESOURCE,
+          amountUsdc: "0.01",
+        }),
+      );
+
+      expect(requestedPaths().sort()).toEqual([
+        `/api/planted?address=${PAYEE}`,
+        `/api/seller?address=${PAYEE}&site=${encodeURIComponent(RESOURCE)}&amount=0.01`,
+      ]);
+      expect(result.site_check.match).toBe("listed_for_this_site");
+      expect(result.planted_copy).toBe(false);
+      expect(result.price.single_usual_price).toBe(true);
+      expect(result.your_amount).toEqual({
+        usdc: 0.01,
+        payments_of_exactly_this_amount: 1080,
+        times_the_most_common: 1,
+        above_every_payment_seen: false,
+      });
+      expect(result.warnings).toEqual([]);
+      expect(result.summary).toBe(
+        "The public x402 directory lists this payTo for api.example.com, and it is not a known planted copy.",
+      );
+    });
+
+    it("warns about a planted copy, a payTo listed for another site and an amount above every payment", async () => {
+      fetchMock.mockImplementation(async (url: string) =>
+        url.includes("/api/planted")
+          ? respond(200, { as_of: "t", planted: true })
+          : respond(200, {
+              ...SELLER,
+              your_amount: {
+                usd: 5,
+                payments_of_exactly_this_amount: 0,
+                times_the_most_common: 500,
+                above_the_largest_seen: true,
+              },
+              host_check: {
+                ...SELLER.host_check,
+                match: "listed_for_another_site",
+                this_address_listed_under: "other.example.net",
+              },
+            }),
+      );
+
+      const result = JSON.parse(
+        await agenticFinanceGraphActionProvider().checkX402Payment({
+          payTo: PAYEE,
+          resource: RESOURCE,
+          amountUsdc: "5",
+        }),
+      );
+
+      expect(result.warnings).toHaveLength(3);
+      expect(result.warnings[1]).toBe(
+        "The public x402 directory lists this payTo under other.example.net, not under api.example.com.",
+      );
+      expect(result.your_amount.above_every_payment_seen).toBe(true);
+    });
+
+    it("gives no multiple of the usual price when the seller has no single usual price", async () => {
+      fetchMock.mockImplementation(async (url: string) =>
+        url.includes("/api/planted")
+          ? respond(200, { as_of: "t", planted: false })
+          : respond(200, {
+              ...SELLER,
+              price: { ...SELLER.price, share_at_most_common: 0.08 },
+              your_amount: {
+                usd: 25,
+                payments_of_exactly_this_amount: 4,
+                times_the_most_common: 2500,
+                above_the_largest_seen: false,
+              },
+            }),
+      );
+
+      const result = JSON.parse(
+        await agenticFinanceGraphActionProvider().checkX402Payment({
+          payTo: PAYEE,
+          resource: RESOURCE,
+          amountUsdc: "25",
+        }),
+      );
+
+      expect(result.price.single_usual_price).toBe(false);
+      expect(result.your_amount.times_the_most_common).toBeNull();
+      expect(result.warnings).toEqual([]);
+    });
+
+    it("still returns the check when the planted lookup fails", async () => {
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.includes("/api/planted")) throw new Error("timeout");
+        return respond(200, SELLER);
+      });
+
+      const result = JSON.parse(
+        await agenticFinanceGraphActionProvider().checkX402Payment({
+          payTo: PAYEE,
+          resource: RESOURCE,
+        }),
+      );
+
+      expect(result.planted_copy).toBeNull();
+      expect(result.site_check.match).toBe("listed_for_this_site");
+    });
+
+    it("passes the API's reason through when it rejects the request", async () => {
+      fetchMock.mockImplementation(async (url: string) =>
+        url.includes("/api/planted")
+          ? respond(200, { as_of: "t", planted: false })
+          : respond(400, {
+              ok: false,
+              error: "site: the host name of the site you are buying from",
+            }),
+      );
+
+      const result = await agenticFinanceGraphActionProvider().checkX402Payment({
+        payTo: PAYEE,
+        resource: RESOURCE,
+      });
+
+      expect(result).toBe(
+        "Error checking x402 payment: site: the host name of the site you are buying from",
+      );
+    });
+
+    it("returns an error message on an HTTP error", async () => {
+      fetchMock.mockImplementation(async (url: string) =>
+        url.includes("/api/planted")
+          ? respond(200, { as_of: "t", planted: false })
+          : respond(503, {}),
+      );
+
+      const result = await agenticFinanceGraphActionProvider().checkX402Payment({
+        payTo: PAYEE,
+        resource: RESOURCE,
+      });
+
+      expect(result).toBe("Error checking x402 payment: HTTP error! status: 503");
     });
   });
 
@@ -552,6 +757,25 @@ describe("AgenticFinanceGraphActionProvider", () => {
 
     it.each(["http://api.example.com", "pay alice", "0xabc"])("rejects the payee %p", payee => {
       expect(CheckPayeeSchema.safeParse({ payee }).success).toBe(false);
+    });
+
+    it.each([undefined, "0.01", "25", "0.000001"])("accepts the x402 amount %p", amountUsdc => {
+      expect(
+        CheckX402PaymentSchema.safeParse({
+          payTo: PAYEE,
+          resource: "https://api.example.com/x402/data",
+          amountUsdc,
+        }).success,
+      ).toBe(true);
+    });
+
+    it.each([
+      { payTo: "0xabc", resource: "https://api.example.com/x402/data" },
+      { payTo: PAYEE, resource: "http://api.example.com/x402/data" },
+      { payTo: PAYEE, resource: "https://api.example.com/x402/data", amountUsdc: "0.0000001" },
+      { payTo: PAYEE, resource: "https://api.example.com/x402/data", amountUsdc: "-1" },
+    ])("rejects the x402 payment request %p", request => {
+      expect(CheckX402PaymentSchema.safeParse(request).success).toBe(false);
     });
   });
 });

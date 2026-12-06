@@ -10,7 +10,7 @@ The provider needs no API key and no wallet access, and none of its actions can 
 
 ```
 agenticFinanceGraph/
-├── agenticFinanceGraphActionProvider.ts      # Main provider with the four actions
+├── agenticFinanceGraphActionProvider.ts      # Main provider with the five actions
 ├── agenticFinanceGraphActionProvider.test.ts # Tests for the provider
 ├── constants.ts                              # API URL, liveness levels and headline figures
 ├── index.ts                                  # Main exports
@@ -54,7 +54,13 @@ Every action works on the free tier without configuration. Optional settings:
 
 - `check_payee`: Check a payment destination on Base before paying it
   - Accepts a 0x address (for example an x402 `payTo`) or the URL of an x402 resource listed in the x402 Bazaar
-  - Returns how many counted payments registered agents made to it, from how many distinct agents and how many of them ranked, first and last payment, what was left out of the count, whether it is a listed x402 seller, and whether the address is itself a ranked agent's wallet
+  - Returns how many counted payments registered agents made to it, from how many distinct agents and how many of them ranked, first and last payment, what was left out of the count, whether it is a listed x402 seller, whether the address is itself a ranked agent's wallet, and whether it was planted as a look-alike in an agent wallet's payment history
+
+- `check_x402_payment`: Check an x402 payment request on Base before signing it
+  - Takes the `payTo`, the `resource` URL and, optionally, the amount in USDC from the payment requirements
+  - In x402 the server names the address to pay; this compares it with records the server does not control: whether the public x402 directory lists the `payTo` for the resource's site, whether the address is a planted look-alike, and the signed USDC payments it received, with its most common exact price, median and largest payment
+  - With an amount, says how often exactly that amount was paid and whether it is above every payment seen; returns plain warnings for each of these cases
+  - It adds evidence to a plain equality check of the `payTo` against the address you expected; it does not replace it
 
 - `get_agent_economy_overview`: The headline figures of AI-agent money on Base
   - ERC-8004 registrations, agents seen paying, still funded and paying repeat counterparties, counted spending and where it went, routing excluded, daily spending, median payment, detections, live incidents and address-poisoning targets

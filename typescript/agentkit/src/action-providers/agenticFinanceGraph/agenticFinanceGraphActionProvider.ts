@@ -4,6 +4,7 @@ import { CreateAction } from "../actionDecorator";
 import {
   CheckAgentSchema,
   CheckPayeeSchema,
+  CheckX402PaymentSchema,
   GetAgentEconomyOverviewSchema,
   GetAgentStatementSchema,
 } from "./schemas";
@@ -19,6 +20,8 @@ import {
   AgenticFinanceGraphActionProviderConfig,
   CounterpartyResponse,
   DetectionsResponse,
+  PlantedResponse,
+  SellerResponse,
   StateResponse,
   StatementResponse,
 } from "./types";
@@ -279,9 +282,11 @@ It returns:
 - payments left out of the count: routing hops, history from before the paying agent was registered, and receipts not read yet
 - whether it is a listed x402 seller, with its resource count and calls in the last 30 days
 - whether the address is itself the bound wallet of a ranked agent
+- planted_copy: whether the address was planted as a look-alike in an agent wallet's payment history, or runs the code such copies run (true, false, or null when it could not be read)
 
 Important notes:
 - Counts only: the list of payers is not returned
+- Before paying an x402 payment request, use check_x402_payment, which also checks the payTo against the resource's site and the usual price
 - An address no registered agent has paid is new to the ledger. That is worth knowing before a large payment, but it is not proof that the address is unsafe`,
     schema: CheckPayeeSchema,
   })
@@ -292,7 +297,7 @@ Important notes:
         ? `address=${encodeURIComponent(args.payee)}`
         : `endpoint=${encodeURIComponent(args.payee)}`;
 
-      const [payee, owner] = await Promise.all([
+      const [payee, owner, planted] = await Promise.all([
         getJson<CounterpartyResponse & { error?: string }>(
           this.baseUrl,
           `/api/counterparty?${query}`,
@@ -305,6 +310,7 @@ Important notes:
               this.requestOptions(),
             ).catch(() => null)
           : Promise.resolve(null),
+        isAddress ? this.fetchPlanted(args.payee) : Promise.resolve(null),
       ]);
 
       if (!isAddress && payee.status === 404) {
@@ -341,6 +347,14 @@ Important notes:
               profile: cleanText(owner.body.agent.url),
             }
           : null;
+      const plantedWarning =
+        planted === true
+          ? "Warning: this address was planted as a look-alike in an agent wallet's payment history, or runs the code such copies run. "
+          : "";
+      const countLine =
+        counted > 0
+          ? `${distinctAgents} registered agents (${distinctRanked} of them ranked) made ${counted} counted payments to this destination${lastPaidAt ? `, the latest at ${lastPaidAt}` : ""}.`
+          : "No registered agent has made a counted payment to this destination yet.";
 
       return JSON.stringify(
         {
@@ -369,10 +383,8 @@ Important notes:
               }
             : null,
           is_ranked_agent_wallet: rankedOwner,
-          summary:
-            counted > 0
-              ? `${distinctAgents} registered agents (${distinctRanked} of them ranked) made ${counted} counted payments to this destination${lastPaidAt ? `, the latest at ${lastPaidAt}` : ""}.`
-              : "No registered agent has made a counted payment to this destination yet.",
+          planted_copy: planted,
+          summary: plantedWarning + countLine,
           definition: `${this.baseUrl}/def/cp.payers.l7.v1`,
           source: this.baseUrl,
         },
@@ -381,6 +393,160 @@ Important notes:
       );
     } catch (error: unknown) {
       return `Error checking payee: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+
+  /**
+   * Checks an x402 payment request on Base before the agent signs it: whether the payTo address
+   * is listed for the site being bought from, whether it is a planted look-alike, and how the
+   * amount compares with what that address is usually paid.
+   *
+   * @param args - The payTo address, the resource URL and, optionally, the amount in USDC
+   * @returns A JSON string with the payment check, or an error message
+   */
+  @CreateAction({
+    name: "check_x402_payment",
+    description: `This tool checks an x402 payment request on Base before the agent signs it, using Agentic Finance Graph's record of every signed USDC payment on Base and the public x402 directory.
+Use it right before paying an x402 endpoint, with the payTo, the resource URL and the amount from the payment requirements.
+
+In x402 the server names the address to pay. This tool compares that address with records the server does not control.
+
+It takes the following inputs:
+- payTo: the payTo address of the payment request (0x... on Base)
+- resource: the https:// URL of the resource being bought
+- amountUsdc: optional, the amount asked for in USDC, for example "0.01"
+
+It returns:
+- site_check.match: whether the public x402 directory lists this payTo for the resource's site: listed_for_this_site, listed_for_same_domain, listed_for_another_site, site_listed_with_other_addresses, domain_listed_with_other_addresses, or not_known
+- planted_copy: whether the payTo was planted as a look-alike in an agent wallet's payment history, or runs the code such copies run
+- seller: the signed USDC payments the payTo received in the days the ledger keeps, from how many wallets, and how many of them came back on another day
+- price: its most common exact price and that price's share, the median and the largest payment; with an amount, how often exactly that amount was paid and whether it is above every payment seen
+- warnings: plain sentences for a planted copy, a payTo listed for another site, a site listed with other addresses, or an amount above every payment seen
+
+Important notes:
+- Compare the payTo with the address you expected by plain equality as well; this tool adds evidence, it does not replace that comparison
+- No warning is not a guarantee, and a mismatch is not proof of fraud: a new address of a listed site is not in the directory yet
+- Quote the measurement time with any figure`,
+    schema: CheckX402PaymentSchema,
+  })
+  async checkX402Payment(args: z.infer<typeof CheckX402PaymentSchema>): Promise<string> {
+    try {
+      const amount = args.amountUsdc ? `&amount=${encodeURIComponent(args.amountUsdc)}` : "";
+      const [seller, planted] = await Promise.all([
+        getJson<SellerResponse>(
+          this.baseUrl,
+          `/api/seller?address=${encodeURIComponent(args.payTo)}&site=${encodeURIComponent(args.resource)}${amount}`,
+          this.requestOptions(),
+        ),
+        this.fetchPlanted(args.payTo),
+      ]);
+
+      if (seller.status === 400) {
+        const reason = cleanText(seller.body?.error) ?? "invalid payment request";
+        return `Error checking x402 payment: ${reason}`;
+      }
+      if (seller.status !== 200 || !seller.body) {
+        throw new Error(`HTTP error! status: ${seller.status}`);
+      }
+
+      const record = seller.body;
+      const hostCheck = record.host_check;
+      const match = cleanText(hostCheck?.match, 60);
+      const site = cleanText(hostCheck?.site, 200);
+      const listedUnder = cleanText(hostCheck?.this_address_listed_under, 200);
+      const share = cleanNumber(record.price?.share_at_most_common);
+      const singleUsualPrice = share !== null && share >= 0.5;
+      const price = record.price
+        ? {
+            most_common_usd: cleanNumber(record.price.most_common_usd),
+            share_at_most_common: share,
+            median_usd: cleanNumber(record.price.median_usd),
+            largest_usd: cleanNumber(record.price.largest_usd),
+            distinct_amounts: cleanNumber(record.price.distinct_amounts),
+            single_usual_price: singleUsualPrice,
+          }
+        : null;
+      const yourAmount = record.your_amount
+        ? {
+            usdc: cleanNumber(record.your_amount.usd),
+            payments_of_exactly_this_amount: cleanNumber(
+              record.your_amount.payments_of_exactly_this_amount,
+            ),
+            times_the_most_common: singleUsualPrice
+              ? cleanNumber(record.your_amount.times_the_most_common)
+              : null,
+            above_every_payment_seen: record.your_amount.above_the_largest_seen === true,
+          }
+        : null;
+
+      const warnings: string[] = [];
+      if (planted === true) {
+        warnings.push(
+          "The payTo was planted as a look-alike in an agent wallet's payment history, or runs the code such copies run. Confirm the address another way before paying.",
+        );
+      }
+      if (match === "listed_for_another_site") {
+        warnings.push(
+          `The public x402 directory lists this payTo under ${listedUnder}, not under ${site}.`,
+        );
+      }
+      if (match === "site_listed_with_other_addresses") {
+        warnings.push(
+          `The public x402 directory lists other payTo addresses for ${site}, and not this one.`,
+        );
+      }
+      if (yourAmount?.above_every_payment_seen) {
+        warnings.push(
+          "The amount asked for is above every signed payment this payTo received in the days the ledger keeps.",
+        );
+      }
+
+      const summary = warnings.length
+        ? warnings.join(" ")
+        : match === "listed_for_this_site"
+          ? `The public x402 directory lists this payTo for ${site}, and it is not a known planted copy.`
+          : `No warning from the records, but the public x402 directory could not confirm this payTo for ${site ?? "this site"}.`;
+
+      return JSON.stringify(
+        {
+          pay_to: cleanAddress(record.address),
+          resource: args.resource,
+          chain: BASE_MAINNET,
+          measured_at: cleanText(record.as_of, 40),
+          site_check: {
+            match,
+            site,
+            listed_under: listedUnder,
+            addresses_listed_for_site: cleanNumber(hostCheck?.site_addresses_listed),
+            reading: cleanText(hostCheck?.reading),
+          },
+          planted_copy: planted,
+          seller: {
+            listed: record.listed?.value === true,
+            service_host: cleanText(record.listed?.service_host, 200),
+            payments: cleanNumber(record.paid?.payments) ?? 0,
+            paying_wallets: cleanNumber(record.paid?.paying_wallets) ?? 0,
+            days_with_payments: cleanNumber(record.paid?.days_with_payments) ?? 0,
+            wallets_that_came_back:
+              cleanNumber(record.paid?.wallets_that_came_back_another_day) ?? 0,
+            window_from: cleanText(record.window?.from, 20),
+          },
+          price,
+          your_amount: yourAmount,
+          warnings,
+          summary,
+          definitions: [
+            `${this.baseUrl}/def/seller.host.v1`,
+            `${this.baseUrl}/def/seller.facts.v1`,
+            `${this.baseUrl}/def/payee.facts.v5`,
+          ],
+          source: this.baseUrl,
+        },
+        null,
+        2,
+      );
+    } catch (error: unknown) {
+      return `Error checking x402 payment: ${error instanceof Error ? error.message : String(error)}`;
     }
   }
 
@@ -481,6 +647,28 @@ Important notes:
         return null;
       }
       return result.body.detections.slice(0, MAX_AGENT_DETECTIONS).map(summarizeDetection);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Asks whether an address was planted as a look-alike copy. Never throws.
+   *
+   * @param address - The address to look up
+   * @returns true or false, or null when the answer could not be read
+   */
+  private async fetchPlanted(address: string): Promise<boolean | null> {
+    try {
+      const result = await getJson<PlantedResponse>(
+        this.baseUrl,
+        `/api/planted?address=${encodeURIComponent(address)}`,
+        this.requestOptions(),
+      );
+      if (result.status !== 200 || !result.body) {
+        return null;
+      }
+      return result.body.planted === true ? true : result.body.planted === false ? false : null;
     } catch {
       return null;
     }
