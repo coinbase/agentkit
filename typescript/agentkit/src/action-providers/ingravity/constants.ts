@@ -21,7 +21,7 @@ export const INGRAVITY_ROUTES = {
 } as const;
 
 export const INGRAVITY_PRICES_USDC = {
-  FAST_PING: "0.01",
+  FAST_PING: "0.005",
   TX_FIREWALL: "0.10",
   TOKEN_RUG_FULL: "0.12",
   TOKEN_RUG_ESSENTIAL: "0.04",
@@ -36,4 +36,4 @@ export const INGRAVITY_PRICES_USDC = {
 } as const;
 
 export const INGRAVITY_ACTION_PROVIDER_NAME = "ingravity_security";
-export const INGRAVITY_SDK_VERSION = "1.3.0";
+export const INGRAVITY_SDK_VERSION = "1.3.8";

@@ -6,8 +6,8 @@ export interface IngravityActionProviderConfig {
   workerUrl?: string;
 
   /**
-   * Maximum USDC expenditure allowed per action call (e.g., 0.10).
-   * If a 402 payment requirement exceeds this cap, the call halts before signing.
+   * Maximum USDC expenditure allowed per action call (must be a non-negative finite number, e.g., 0.10).
+   * Enforced fail-closed before signing and via x402 spend controls.
    */
   maxSpendUsdc?: number;
 
@@ -21,6 +21,11 @@ export interface IngravityActionProviderConfig {
    * Defaults to true.
    */
   enableReceiptCache?: boolean;
+
+  /**
+   * Optional prepaid X-Ingravity-Pass token for zero-facilitator instant settlement.
+   */
+  passToken?: string;
 }
 
 export interface X402AcceptOption {

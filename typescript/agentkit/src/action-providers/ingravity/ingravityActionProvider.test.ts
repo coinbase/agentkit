@@ -7,6 +7,7 @@ import {
   BASE_USDC_CONTRACT,
   ERC8021_SUFFIX_HEX,
   INGRAVITY_PAY_TO_WALLET,
+  INGRAVITY_PRICES_USDC,
   INGRAVITY_ROUTES,
   INGRAVITY_WORKER_URL,
 } from "./constants";
@@ -29,7 +30,13 @@ jest.mock("@x402/fetch");
 jest.mock("@x402/evm/exact/client");
 
 const mockFetchWithPayment = jest.fn();
-const mockX402ClientInstance = { registerScheme: jest.fn() };
+const mockSetSpendControls = jest.fn();
+const mockRegisterPolicy = jest.fn();
+const mockX402ClientInstance = {
+  registerScheme: jest.fn(),
+  setSpendControls: mockSetSpendControls,
+  registerPolicy: mockRegisterPolicy,
+};
 
 jest
   .mocked(x402Client)
@@ -42,11 +49,16 @@ jest
 /**
  * Builds a realistic HTTP 402 x402 v2 response matching Ingravity's live Cloudflare Worker.
  *
- * @param atomicAmount - Required Base USDC amount in 6-decimal atomic units (e.g. "10000")
+ * @param atomicAmount - Required Base USDC amount in 6-decimal atomic units (e.g. "5000")
  * @param routePath - Canonical /api/v1/... route path
+ * @param overrides - Optional overrides for testing malformed or spoofed 402 challenges
  * @returns Mock Response-like object with PAYMENT-REQUIRED header and x402 v2 accepts body
  */
-function build402ChallengeResponse(atomicAmount: string, routePath: string) {
+function build402ChallengeResponse(
+  atomicAmount: string,
+  routePath: string,
+  overrides: Partial<{ network: string; asset: string; payTo: string }> = {},
+) {
   const challenge = {
     x402Version: 2,
     error: "Payment Required",
@@ -54,9 +66,9 @@ function build402ChallengeResponse(atomicAmount: string, routePath: string) {
     accepts: [
       {
         scheme: "exact",
-        network: BASE_CAIP2_NETWORK,
-        asset: BASE_USDC_CONTRACT,
-        payTo: INGRAVITY_PAY_TO_WALLET,
+        network: overrides.network ?? BASE_CAIP2_NETWORK,
+        asset: overrides.asset ?? BASE_USDC_CONTRACT,
+        payTo: overrides.payTo ?? INGRAVITY_PAY_TO_WALLET,
         amount: atomicAmount,
       },
     ],
@@ -92,6 +104,8 @@ describe("IngravityActionProvider", () => {
       readContract: jest.fn().mockResolvedValue(BigInt(0)),
     } as unknown as jest.Mocked<EvmWalletProvider>;
     mockFetchWithPayment.mockReset();
+    mockSetSpendControls.mockReset();
+    mockRegisterPolicy.mockReset();
   });
 
   afterEach(() => {
@@ -100,15 +114,34 @@ describe("IngravityActionProvider", () => {
   });
 
   describe("Constructor & Network Support", () => {
-    it("should instantiate with defaults and support EVM networks only", () => {
+    it("should instantiate with defaults, export $0.005 fast-ping price, and support EVM only", () => {
       const provider = ingravityActionProvider();
       expect(provider).toBeInstanceOf(IngravityActionProvider);
+      expect(INGRAVITY_PRICES_USDC.FAST_PING).toBe("0.005");
       expect(
-        provider.supportsNetwork({ protocolFamily: "evm", networkId: "base-mainnet" } as Network),
+        provider.supportsNetwork({
+          protocolFamily: "evm",
+          networkId: "base-mainnet",
+        } as Network),
       ).toBe(true);
       expect(
-        provider.supportsNetwork({ protocolFamily: "svm", networkId: "solana-mainnet" } as Network),
+        provider.supportsNetwork({
+          protocolFamily: "svm",
+          networkId: "solana-mainnet",
+        } as Network),
       ).toBe(false);
+    });
+
+    it("should fail closed on invalid maxSpendUsdc or insecure non-HTTPS workerUrl", () => {
+      expect(() => ingravityActionProvider({ maxSpendUsdc: -0.01 })).toThrow(
+        /non-negative finite number/,
+      );
+      expect(() => ingravityActionProvider({ maxSpendUsdc: Number.NaN })).toThrow(
+        /non-negative finite number/,
+      );
+      expect(() => ingravityActionProvider({ workerUrl: "http://evil.example.com" })).toThrow(
+        /must use HTTPS/,
+      );
     });
   });
 
@@ -129,7 +162,10 @@ describe("IngravityActionProvider", () => {
       expect(TxFirewallSchema.parse({ to: MOCK_USDC_ADDRESS }).to).toBe(MOCK_USDC_ADDRESS);
 
       expect(
-        TokenRugScannerSchema.parse({ tokenAddress: MOCK_USDC_ADDRESS, tier: "ESSENTIAL" }).tier,
+        TokenRugScannerSchema.parse({
+          tokenAddress: MOCK_USDC_ADDRESS,
+          tier: "ESSENTIAL",
+        }).tier,
       ).toBe("ESSENTIAL");
       expect(() => TokenRugScannerSchema.parse({})).toThrow();
 
@@ -150,7 +186,12 @@ describe("IngravityActionProvider", () => {
       expect(
         ProtocolDossierSchema.parse({
           protocolName: "Aegis",
-          contracts: [{ name: "Vault.sol", code: "pragma solidity ^0.8.20; contract Vault {}" }],
+          contracts: [
+            {
+              name: "Vault.sol",
+              code: "pragma solidity ^0.8.20; contract Vault {}",
+            },
+          ],
         }).contracts.length,
       ).toBe(1);
 
@@ -163,13 +204,13 @@ describe("IngravityActionProvider", () => {
     });
   });
 
-  describe("x402 v2 Settlement & Endpoint Alignment (/api/v1/...)", () => {
-    it("should call /api/v1/fast-ping, validate atomic amount 10000 ($0.01), and settle via @x402/fetch", async () => {
+  describe("x402 v2 Settlement, Spend Controls & Endpoint Alignment (/api/v1/...)", () => {
+    it("should call /api/v1/fast-ping, validate atomic amount 5000 ($0.005), pin terms, and settle without redirects", async () => {
       const provider = new IngravityActionProvider({ maxSpendUsdc: 0.05 });
 
       global.fetch = jest
         .fn()
-        .mockResolvedValueOnce(build402ChallengeResponse("10000", INGRAVITY_ROUTES.FAST_PING));
+        .mockResolvedValueOnce(build402ChallengeResponse("5000", INGRAVITY_ROUTES.FAST_PING));
 
       mockFetchWithPayment.mockResolvedValueOnce({
         ok: true,
@@ -197,8 +238,36 @@ describe("IngravityActionProvider", () => {
       expect(parsed.settled).toBe(true);
       expect(global.fetch).toHaveBeenCalledWith(
         `${INGRAVITY_WORKER_URL}${INGRAVITY_ROUTES.FAST_PING}?address=${encodeURIComponent(MOCK_USDC_ADDRESS)}&chainId=8453`,
-        expect.objectContaining({ method: "GET" }),
+        expect.objectContaining({ method: "GET", redirect: "manual" }),
       );
+      expect(mockSetSpendControls).toHaveBeenCalledWith({
+        maxAmountPerPayment: 0.05,
+      });
+      expect(mockRegisterPolicy).toHaveBeenCalledTimes(1);
+
+      // Verify registered retry policy strictly pins scheme, network, asset, payTo, and exact BigInt amount
+      const policyFn = mockRegisterPolicy.mock.calls[0][0] as (
+        ver: number,
+        reqs: Array<Record<string, string>>,
+      ) => Array<Record<string, string>>;
+      const matchingReq = {
+        scheme: "exact",
+        network: BASE_CAIP2_NETWORK,
+        asset: BASE_USDC_CONTRACT,
+        payTo: INGRAVITY_PAY_TO_WALLET,
+        amount: "5000",
+      };
+      expect(policyFn(2, [matchingReq])).toHaveLength(1);
+      expect(policyFn(2, [{ ...matchingReq, amount: "10000" }])).toHaveLength(0);
+      expect(
+        policyFn(2, [
+          {
+            ...matchingReq,
+            payTo: "0x000000000000000000000000000000000000dEaD",
+          },
+        ]),
+      ).toHaveLength(0);
+
       expect(registerExactEvmScheme).toHaveBeenCalledTimes(1);
       expect(mockFetchWithPayment).toHaveBeenCalledTimes(1);
     });
@@ -230,6 +299,7 @@ describe("IngravityActionProvider", () => {
         `${INGRAVITY_WORKER_URL}${INGRAVITY_ROUTES.AUDIT_SOLIDITY}`,
         expect.objectContaining({
           method: "POST",
+          redirect: "manual",
           body: expect.stringContaining('"code":"pragma solidity'),
         }),
       );
@@ -252,28 +322,56 @@ describe("IngravityActionProvider", () => {
       expect(mockFetchWithPayment).not.toHaveBeenCalled();
     });
 
+    it("should reject spoofed payTo recipient before signing", async () => {
+      const provider = new IngravityActionProvider({ maxSpendUsdc: 0.1 });
+
+      global.fetch = jest.fn().mockResolvedValueOnce(
+        build402ChallengeResponse("5000", INGRAVITY_ROUTES.FAST_PING, {
+          payTo: "0x000000000000000000000000000000000000dEaD",
+        }),
+      );
+
+      await expect(
+        provider.fastPing(mockWalletProvider, { address: MOCK_USDC_ADDRESS }),
+      ).rejects.toThrow(/Unexpected x402 settlement recipient/);
+
+      expect(mockFetchWithPayment).not.toHaveBeenCalled();
+    });
+
     it("should reuse cached X-Ingravity-Receipt-Token on repeated calls without paying twice", async () => {
-      const provider = new IngravityActionProvider({ enableReceiptCache: true });
+      const provider = new IngravityActionProvider({
+        enableReceiptCache: true,
+      });
 
       global.fetch = jest
         .fn()
-        .mockResolvedValueOnce(build402ChallengeResponse("10000", INGRAVITY_ROUTES.FAST_PING))
+        .mockResolvedValueOnce(build402ChallengeResponse("5000", INGRAVITY_ROUTES.FAST_PING))
         .mockResolvedValueOnce({
           ok: true,
           status: 200,
           headers: new Headers(),
-          json: async () => ({ settled: true, verdict: "SAFE", receiptReused: true }),
+          json: async () => ({
+            settled: true,
+            verdict: "SAFE",
+            receiptReused: true,
+          }),
         });
 
       mockFetchWithPayment.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        headers: new Headers({ "X-Ingravity-Receipt-Token": "receipt-token-777" }),
+        headers: new Headers({
+          "X-Ingravity-Receipt-Token": "receipt-token-777",
+        }),
         json: async () => ({ settled: true, verdict: "SAFE" }),
       });
 
-      await provider.fastPing(mockWalletProvider, { address: MOCK_USDC_ADDRESS });
-      const second = await provider.fastPing(mockWalletProvider, { address: MOCK_USDC_ADDRESS });
+      await provider.fastPing(mockWalletProvider, {
+        address: MOCK_USDC_ADDRESS,
+      });
+      const second = await provider.fastPing(mockWalletProvider, {
+        address: MOCK_USDC_ADDRESS,
+      });
 
       expect((JSON.parse(second) as Record<string, unknown>).receiptReused).toBe(true);
       expect(mockFetchWithPayment).toHaveBeenCalledTimes(1);
@@ -292,7 +390,7 @@ describe("IngravityActionProvider", () => {
 
       global.fetch = jest
         .fn()
-        .mockResolvedValueOnce(build402ChallengeResponse("10000", INGRAVITY_ROUTES.FAST_PING));
+        .mockResolvedValueOnce(build402ChallengeResponse("5000", INGRAVITY_ROUTES.FAST_PING));
 
       mockFetchWithPayment.mockResolvedValueOnce({
         ok: false,

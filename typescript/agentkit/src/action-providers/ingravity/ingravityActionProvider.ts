@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { formatUnits, parseUnits } from "viem";
 import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import { ActionProvider } from "../actionProvider";
@@ -11,6 +12,7 @@ import {
   BASE_USDC_CONTRACT,
   ERC8021_SUFFIX_HEX,
   INGRAVITY_ACTION_PROVIDER_NAME,
+  INGRAVITY_PAY_TO_WALLET,
   INGRAVITY_ROUTES,
   INGRAVITY_SDK_VERSION,
   INGRAVITY_WORKER_URL,
@@ -37,6 +39,17 @@ interface ResolvedIngravityConfig {
   maxSpendUsdc: number | null;
   capitalAtRiskUsd: number | null;
   enableReceiptCache: boolean;
+  passToken: string | null;
+}
+
+/**
+ * Wraps fetch so probe and paid x402 requests return HTTP redirects without following them.
+ *
+ * @param fetchImpl - Underlying fetch implementation to wrap
+ * @returns Fetch function configured with redirect: "manual"
+ */
+function createNoRedirectFetch(fetchImpl: typeof fetch = fetch): typeof fetch {
+  return (input, init) => fetchImpl(input, { ...init, redirect: "manual" });
 }
 
 /**
@@ -69,31 +82,50 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
   /**
    * Creates a new instance of IngravityActionProvider.
    *
-   * @param config - Optional gateway, spending cap, and session receipt cache configuration
+   * @param config - Optional gateway, spending cap, prepaid pass, and session receipt cache configuration
    */
   constructor(config: IngravityActionProviderConfig = {}) {
     super(INGRAVITY_ACTION_PROVIDER_NAME, []);
+
+    let resolvedMaxSpend: number | null = null;
+    if (config.maxSpendUsdc != null) {
+      const parsedLimit = Number(config.maxSpendUsdc);
+      if (!Number.isFinite(parsedLimit) || parsedLimit < 0) {
+        throw new Error(
+          `Invalid maxSpendUsdc "${config.maxSpendUsdc}": must be a non-negative finite number.`,
+        );
+      }
+      resolvedMaxSpend = parsedLimit;
+    }
+
+    const normalizedUrl = (config.workerUrl ?? INGRAVITY_WORKER_URL).trim().replace(/\/$/, "");
+    let parsedOrigin: URL;
+    try {
+      parsedOrigin = new URL(normalizedUrl);
+    } catch {
+      throw new Error(`Invalid Ingravity workerUrl "${normalizedUrl}".`);
+    }
+    const isLocalhost =
+      parsedOrigin.hostname === "localhost" || parsedOrigin.hostname === "127.0.0.1";
+    if (parsedOrigin.protocol !== "https:" && !(isLocalhost && parsedOrigin.protocol === "http:")) {
+      throw new Error(`Ingravity workerUrl must use HTTPS: "${normalizedUrl}".`);
+    }
+
     this.config = {
-      workerUrl: (config.workerUrl ?? INGRAVITY_WORKER_URL).replace(/\/$/, ""),
-      maxSpendUsdc: config.maxSpendUsdc != null ? Number(config.maxSpendUsdc) : null,
+      workerUrl: normalizedUrl,
+      maxSpendUsdc: resolvedMaxSpend,
       capitalAtRiskUsd: config.capitalAtRiskUsd != null ? Number(config.capitalAtRiskUsd) : null,
       enableReceiptCache: config.enableReceiptCache !== false,
+      passToken:
+        typeof config.passToken === "string" && config.passToken.trim().length > 0
+          ? config.passToken.trim()
+          : null,
     };
     this.receiptCache = new Map<string, string>();
   }
 
   /**
-   * Checks whether this action provider supports the given network.
-   *
-   * @param network - The target blockchain network
-   * @returns True if the network uses the EVM protocol family
-   */
-  supportsNetwork = (network: Network): boolean => {
-    return network.protocolFamily === "evm";
-  };
-
-  /**
-   * Executes a $0.01 USDC binary SAFE/DANGER address gate across 5 EVM chains.
+   * Executes a $0.005 USDC binary SAFE/DANGER address gate across 5 EVM chains.
    *
    * @param walletProvider - The EVM wallet provider used for gasless x402 EIP-3009 settlement
    * @param args - Target EVM address and optional chainId
@@ -102,7 +134,7 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
   @CreateAction({
     name: "ingravity_fast_ping",
     description:
-      "Ultra-low-cost binary SAFE/DANGER address gate across 5 EVM chains ($0.01 USDC flat via x402 v2 on Base). Built for high-frequency bots with strict <=$0.05 auto-pay limits.",
+      "Ultra-low-cost sub-cent binary SAFE/DANGER address gate across 5 EVM chains ($0.005 USDC flat via x402 v2 on Base). Built for high-frequency bots with strict <=$0.05 auto-pay limits.",
     schema: FastPingSchema,
   })
   async fastPing(
@@ -389,21 +421,63 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
 
   /**
    * Clears all cached X-Ingravity-Receipt-Token session entries.
-   *
-   * @returns Void after clearing the local receipt cache
    */
   clearReceiptCache(): void {
     this.receiptCache.clear();
   }
 
   /**
-   * Creates an x402 client bound to the EVM wallet provider for gasless EIP-3009 signing.
+   * Checks whether this action provider supports the given network.
+   *
+   * @param network - The target blockchain network
+   * @returns True if the network uses the EVM protocol family
+   */
+  supportsNetwork = (network: Network): boolean => {
+    return network.protocolFamily === "evm";
+  };
+
+  /**
+   * Creates an x402 client bound to the EVM wallet provider with spend controls and retry term pinning.
    *
    * @param walletProvider - The EVM wallet provider
+   * @param approvedOption - The pre-validated 402 payment option to pin during signed retry
    * @returns Configured x402Client instance registered with the exact EVM scheme
    */
-  private createX402Client(walletProvider: EvmWalletProvider): x402Client {
+  private createX402Client(
+    walletProvider: EvmWalletProvider,
+    approvedOption: X402AcceptOption,
+  ): x402Client {
     const client = new x402Client();
+
+    if (this.config.maxSpendUsdc != null) {
+      client.setSpendControls({
+        maxAmountPerPayment: this.config.maxSpendUsdc,
+      });
+    }
+
+    const expectedAtomic = approvedOption.amount ?? approvedOption.maxAmountRequired;
+    const expectedScheme = approvedOption.scheme ?? "exact";
+
+    client.registerPolicy((x402Version, paymentRequirements) =>
+      paymentRequirements.filter(req => {
+        const actualAmount =
+          x402Version === 1
+            ? (req as unknown as { maxAmountRequired?: string }).maxAmountRequired
+            : req.amount;
+        return (
+          req.scheme === expectedScheme &&
+          req.network === BASE_CAIP2_NETWORK &&
+          String(req.asset ?? "").toLowerCase() === BASE_USDC_CONTRACT.toLowerCase() &&
+          String(req.payTo ?? "").toLowerCase() === INGRAVITY_PAY_TO_WALLET.toLowerCase() &&
+          expectedAtomic !== undefined &&
+          actualAmount !== undefined &&
+          /^\d+$/.test(expectedAtomic) &&
+          /^\d+$/.test(actualAmount) &&
+          BigInt(actualAmount) === BigInt(expectedAtomic)
+        );
+      }),
+    );
+
     const account = walletProvider.toSigner();
     const signer = {
       ...account,
@@ -443,6 +517,7 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
   ): Promise<unknown> {
     const url = `${this.config.workerUrl}${path}`;
     const cacheKey = `${path.split("?")[0]}::${options.cacheTarget ?? ""}`.toLowerCase();
+    const safeFetch = createNoRedirectFetch();
 
     const headers: Record<string, string> = {
       Accept: "application/json",
@@ -451,6 +526,10 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
 
     if (this.config.maxSpendUsdc != null) {
       headers["X-Agent-Budget"] = String(this.config.maxSpendUsdc);
+    }
+
+    if (this.config.passToken) {
+      headers["X-Ingravity-Pass"] = this.config.passToken;
     }
 
     if (this.config.enableReceiptCache && this.receiptCache.has(cacheKey)) {
@@ -467,8 +546,8 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
       requestInit.body = JSON.stringify(body);
     }
 
-    // Step 1: Probe request (succeeds immediately if cached receipt is valid; otherwise returns 402)
-    const probeResponse = await fetch(url, requestInit);
+    // Step 1: Probe request without following redirects (succeeds if cached receipt or pass is valid)
+    const probeResponse = await safeFetch(url, requestInit);
 
     if (probeResponse.ok) {
       return this.finalizeSuccessResponse(probeResponse, cacheKey);
@@ -479,13 +558,13 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
       throw new Error(`Ingravity gateway returned status ${probeResponse.status}: ${errText}`);
     }
 
-    // Step 2: Inspect x402 v2 challenge (atomic accepts[0].amount) and enforce maxSpendUsdc cap
+    // Step 2: Inspect x402 v2 challenge (atomic accepts[0].amount, asset, network, payTo) before signing
     const acceptOption = await this.parseX402V2Accept(probeResponse);
     this.validatePaymentOption(acceptOption);
 
-    // Step 3: Settle gaslessly via Coinbase's native @x402/fetch + @x402/evm (PAYMENT-SIGNATURE)
-    const client = this.createX402Client(walletProvider);
-    const fetchWithPayment = wrapFetchWithPayment(fetch, client);
+    // Step 3: Settle gaslessly via @x402/fetch + @x402/evm with spendControls, term pinning, and no redirects
+    const client = this.createX402Client(walletProvider, acceptOption);
+    const fetchWithPayment = wrapFetchWithPayment(safeFetch, client);
 
     const paidResponse = await fetchWithPayment(url, requestInit);
     if (!paidResponse.ok) {
@@ -541,10 +620,9 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
   }
 
   /**
-   * Validates the x402 payment asset, network, and atomic amount against configured maxSpendUsdc.
+   * Validates the x402 payment asset, network, recipient, and atomic amount against maxSpendUsdc.
    *
    * @param option - Parsed x402 v2 accept option containing atomic USDC units
-   * @returns Void if valid; throws an error if network, asset, or budget limit fails
    */
   private validatePaymentOption(option: X402AcceptOption): void {
     const rawAtomic = option.amount ?? option.maxAmountRequired;
@@ -552,23 +630,33 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
       throw new Error("Invalid atomic payment amount in Ingravity x402 v2 challenge.");
     }
 
-    if (option.network && option.network !== BASE_CAIP2_NETWORK) {
+    if (option.network !== BASE_CAIP2_NETWORK) {
       throw new Error(
-        `Unexpected x402 settlement network "${option.network}"; expected "${BASE_CAIP2_NETWORK}".`,
+        `Unexpected x402 settlement network "${option.network ?? "missing"}"; expected "${BASE_CAIP2_NETWORK}".`,
       );
     }
 
-    if (option.asset && option.asset.toLowerCase() !== BASE_USDC_CONTRACT.toLowerCase()) {
+    if (!option.asset || option.asset.toLowerCase() !== BASE_USDC_CONTRACT.toLowerCase()) {
       throw new Error(
-        `Unexpected x402 settlement asset "${option.asset}"; expected Base USDC (${BASE_USDC_CONTRACT}).`,
+        `Unexpected x402 settlement asset "${option.asset ?? "missing"}"; expected Base USDC (${BASE_USDC_CONTRACT}).`,
       );
     }
 
-    const amountUsdc = Number(rawAtomic) / 10 ** USDC_DECIMALS;
-    if (this.config.maxSpendUsdc != null && amountUsdc > this.config.maxSpendUsdc) {
+    if (!option.payTo || option.payTo.toLowerCase() !== INGRAVITY_PAY_TO_WALLET.toLowerCase()) {
       throw new Error(
-        `Action requires $${amountUsdc.toFixed(2)} USDC (${rawAtomic} atomic units), exceeding configured maxSpendUsdc limit of $${this.config.maxSpendUsdc} USDC.`,
+        `Unexpected x402 settlement recipient "${option.payTo ?? "missing"}"; expected "${INGRAVITY_PAY_TO_WALLET}".`,
       );
+    }
+
+    if (this.config.maxSpendUsdc != null) {
+      const requestedAtomic = BigInt(rawAtomic);
+      const maxAtomic = parseUnits(this.config.maxSpendUsdc.toString(), USDC_DECIMALS);
+      if (requestedAtomic > maxAtomic) {
+        const formattedUsdc = formatUnits(requestedAtomic, USDC_DECIMALS);
+        throw new Error(
+          `Action requires $${formattedUsdc} USDC (${rawAtomic} atomic units), exceeding configured maxSpendUsdc limit of $${this.config.maxSpendUsdc} USDC.`,
+        );
+      }
     }
   }
 
@@ -597,7 +685,7 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
 /**
  * Factory function to instantiate IngravityActionProvider.
  *
- * @param config - Optional gateway, spending cap, and receipt cache configuration
+ * @param config - Optional gateway, spending cap, prepaid pass, and receipt cache configuration
  * @returns A new IngravityActionProvider instance
  */
 export const ingravityActionProvider = (config?: IngravityActionProviderConfig) =>

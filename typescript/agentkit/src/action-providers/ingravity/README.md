@@ -11,7 +11,7 @@ This directory contains the **Ingravity Security** action provider for Coinbase 
 
 | Action | Route | Price (Base USDC) | Description |
 | :-- | :-- | :-- | :-- |
-| `ingravity_fast_ping` | `GET /api/v1/fast-ping` | `$0.01` | Binary `SAFE`/`DANGER` address gate for high-frequency bots. |
+| `ingravity_fast_ping` | `GET /api/v1/fast-ping` | `$0.005` | Sub-cent binary `SAFE`/`DANGER` address gate for high-frequency bots. |
 | `ingravity_tx_firewall` | `POST /api/v1/tx-firewall` | `$0.10` | Pre-sign calldata simulation, EIP-1967/1167 proxy inspection & drainer guard. |
 | `ingravity_token_rug_scanner` | `POST /api/v1/token-rug-scanner` | `$0.12` / `$0.04` | Live RPC ERC-20 bytecode disassembly & honeypot scanner (no `.sol` required). |
 | `ingravity_defi_math_guard` | `POST /api/v1/defi-math-guard` | `$0.10` / `$0.04` | Exact 18-decimal BigInt AMM slippage, MEV sandwich & liquidation limits. |
@@ -22,11 +22,7 @@ This directory contains the **Ingravity Security** action provider for Coinbase 
 ## Usage
 
 ```typescript
-import {
-  AgentKit,
-  CdpEvmWalletProvider,
-  ingravityActionProvider,
-} from "@coinbase/agentkit";
+import { AgentKit, CdpEvmWalletProvider, ingravityActionProvider } from "@coinbase/agentkit";
 
 const walletProvider = await CdpEvmWalletProvider.configureWithWallet({
   networkId: "base-mainnet",
@@ -46,6 +42,6 @@ const agentKit = await AgentKit.from({
 ## Security & Budget Guardrails
 
 - **Gasless Zero-Custody x402 v2:** Uses `@x402/fetch` and `@x402/evm` EIP-3009 `PAYMENT-SIGNATURE` via `walletProvider.toSigner()`. Never requests ERC-20 `approve()`.
-- **Pre-Sign Spending Cap (`maxSpendUsdc`):** Validates atomic `accepts[0].amount` from the `PAYMENT-REQUIRED` / 402 response before signing any authorization.
-- **Session Receipt Reuse:** Caches `X-Ingravity-Receipt-Token` headers so identical checks in the same session are not billed twice.
+- **Strict Spend Controls & Retry Term Pinning:** Validates atomic `accepts[0]` terms (`network`, Base USDC `asset`, `payTo` recipient, and `maxSpendUsdc` via exact `BigInt` math + `x402Client.setSpendControls` / `registerPolicy`) and disables HTTP redirects (`redirect: "manual"`) on all probe and paid requests.
+- **Session Receipt & Prepaid Pass Support:** Caches `X-Ingravity-Receipt-Token` headers to prevent duplicate session charges and supports optional `passToken` (`X-Ingravity-Pass`) for prepaid zero-facilitator calls.
 - **ERC-8021 Attribution:** Exports `encodeErc8021Calldata` carrying Base Builder Code `bc_i26d7owr`.

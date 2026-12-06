@@ -16,7 +16,7 @@ const TierSchema = z
   .describe("Output depth: 'FULL' (default, detailed forensics) or 'ESSENTIAL' (signal scalars).");
 
 /**
- * Schema for ingravity_fast_ping ($0.01 USDC binary address safety gate).
+ * Schema for ingravity_fast_ping ($0.005 USDC binary address safety gate).
  */
 export const FastPingSchema = z
   .object({
@@ -26,7 +26,7 @@ export const FastPingSchema = z
       .describe("EVM contract, token, or spender address (0x...) to evaluate."),
     chainId: SupportedChainIdSchema,
   })
-  .describe("Parameters for ingravity_fast_ping ($0.01 USDC binary SAFE/DANGER gate).");
+  .describe("Parameters for ingravity_fast_ping ($0.005 USDC binary SAFE/DANGER gate).");
 
 /**
  * Schema for ingravity_tx_firewall ($0.10 USDC pre-flight transaction firewall).
