@@ -542,6 +542,47 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>PredictAsiaX</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>search_markets</code></td>
+    <td width="768">Searches PredictAsiaX prediction markets by title words and/or category, returning YES/NO prices, volume and open interest.</td>
+</tr>
+<tr>
+    <td width="200"><code>list_events</code></td>
+    <td width="768">Lists PredictAsiaX events, each grouping related markets with their YES prices.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_market</code></td>
+    <td width="768">Fetches one PredictAsiaX market's question, prices, volume, open interest and close time.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_order_book</code></td>
+    <td width="768">Fetches the YES and NO order books of a PredictAsiaX market.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_price_history</code></td>
+    <td width="768">Fetches the YES probability history of a PredictAsiaX market over 1h to 90d.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_balance</code></td>
+    <td width="768">Fetches the free, reserved and total USDT balance of the configured PredictAsiaX account.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_positions</code></td>
+    <td width="768">Lists the open positions of the configured PredictAsiaX account.</td>
+</tr>
+<tr>
+    <td width="200"><code>place_limit_order</code></td>
+    <td width="768">Places a limit (optionally post-only) order to buy or sell YES or NO shares on a PredictAsiaX market.</td>
+</tr>
+<tr>
+    <td width="200"><code>cancel_order</code></td>
+    <td width="768">Cancels a resting PredictAsiaX order by id.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Pyth</strong></summary>
 <table width="100%">
 <tr>
