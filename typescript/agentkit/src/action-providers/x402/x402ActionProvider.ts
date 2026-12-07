@@ -1,3 +1,4 @@
+import { getAddress } from "viem";
 import { z } from "zod";
 import { ActionProvider } from "../actionProvider";
 import { Network } from "../../network";
@@ -380,6 +381,7 @@ DO NOT use this action directly without first trying make_http_request!`,
     walletProvider: WalletProvider,
     args: z.infer<typeof RetryWithX402Schema>,
   ): Promise<string> {
+    let paymentAuthorizationMismatch = false;
     try {
       // Check if service is registered
       if (!isUrlAllowed(args.url, this.registeredServices)) {
@@ -488,20 +490,35 @@ DO NOT use this action directly without first trying make_http_request!`,
           req,
           args.selectedPaymentOption,
         );
+        let signedPayToMatches = signedPayTo === req.payTo;
+        if (walletProvider instanceof EvmWalletProvider) {
+          try {
+            signedPayToMatches = getAddress(signedPayTo) === getAddress(req.payTo);
+          } catch {
+            signedPayToMatches = false;
+          }
+        }
+
         const authMatches =
           signedAmount !== undefined &&
           reqAmount !== undefined &&
           /^\d+$/.test(signedAmount) &&
           /^\d+$/.test(reqAmount) &&
           BigInt(signedAmount) === BigInt(reqAmount) &&
-          signedPayTo === req.payTo;
+          signedPayToMatches;
 
+        const matchesSelection = reqMatches && authMatches;
         paymentCapture.created = {
           network: req.network,
           asset: req.asset,
           amount: signedAmount ?? "",
-          matchesSelection: reqMatches && authMatches,
+          matchesSelection,
         };
+
+        if (!matchesSelection) {
+          paymentAuthorizationMismatch = true;
+          throw new Error("Payment authorization mismatch");
+        }
       });
       const fetchWithPayment = wrapFetchWithPayment(createNoRedirectFetch(), client);
 
@@ -555,14 +572,6 @@ DO NOT use this action directly without first trying make_http_request!`,
       }
 
       const createdPayment = paymentCapture.created;
-      if (createdPayment && !createdPayment.matchesSelection) {
-        return JSON.stringify({
-          error: true,
-          message: "Payment authorization mismatch",
-          details: "The created payment authorization did not match the selected payment option.",
-        });
-      }
-
       return JSON.stringify({
         status: "success",
         data,
@@ -581,6 +590,16 @@ DO NOT use this action directly without first trying make_http_request!`,
         },
       });
     } catch (error) {
+      if (paymentAuthorizationMismatch) {
+        return JSON.stringify({
+          status: "error",
+          error: true,
+          message: "Payment authorization mismatch",
+          details:
+            "The created payment authorization did not match the selected payment option, so the paid retry was not sent.",
+        });
+      }
+
       return handleHttpError(error, args.url);
     }
   }

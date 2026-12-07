@@ -90,6 +90,7 @@ const makeMockWalletProvider = (networkId: string) => {
 };
 
 // Sample responses based on real examples
+const MOCK_PAY_TO = "0x209693Bc6afc0C5328bA36FaF03C514EF312287C";
 const MOCK_PAYMENT_INFO_RESPONSE = {
   x402Version: 1,
   error: "X-PAYMENT header is required",
@@ -101,7 +102,7 @@ const MOCK_PAYMENT_INFO_RESPONSE = {
       resource: "https://www.x402.org/protected",
       description: "Access to protected content",
       mimeType: "application/json",
-      payTo: "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+      payTo: MOCK_PAY_TO,
       maxTimeoutSeconds: 300,
       asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
       extra: {
@@ -485,7 +486,7 @@ describe("X402ActionProvider", () => {
       expect(parsedResult.maxPaymentUsdc).toBeDefined();
     });
 
-    it("should successfully retry with payment", async () => {
+    it("should successfully retry with payment to a lowercase EVM recipient", async () => {
       mockGetX402Networks.mockReturnValue(["base-sepolia"]);
 
       // Encode the payment proof as base64
@@ -501,14 +502,14 @@ describe("X402ActionProvider", () => {
               network: "base-sepolia",
               asset: "0x456",
               maxAmountRequired: "10000",
-              payTo: "0xrecipient",
+              payTo: MOCK_PAY_TO,
             },
             paymentPayload: {
               x402Version: 1,
               payload: {
                 authorization: {
                   value: "10000",
-                  to: "0xrecipient",
+                  to: MOCK_PAY_TO.toLowerCase(),
                 },
               },
             },
@@ -537,7 +538,7 @@ describe("X402ActionProvider", () => {
           asset: "0x456",
           amount: null,
           price: null,
-          payTo: "0xrecipient",
+          payTo: MOCK_PAY_TO,
         },
       });
 
@@ -550,7 +551,7 @@ describe("X402ActionProvider", () => {
         asset: "0x456",
         amount: "10000",
         maxAmountRequired: "10000",
-        payTo: "0xrecipient",
+        payTo: MOCK_PAY_TO,
         maxTimeoutSeconds: 60,
         extra: {},
       };
@@ -565,7 +566,7 @@ describe("X402ActionProvider", () => {
         network: "base-sepolia",
         asset: "0x456",
         amount: "10000",
-        payTo: "0xrecipient",
+        payTo: MOCK_PAY_TO,
         maxTimeoutSeconds: 60,
         extra: {},
       };
@@ -586,8 +587,9 @@ describe("X402ActionProvider", () => {
       });
     });
 
-    it("should fail when created payment authorization disagrees with selectedPaymentOption", async () => {
+    it("should abort before retrying when created payment authorization disagrees with selectedPaymentOption", async () => {
       mockGetX402Networks.mockReturnValue(["base-sepolia"]);
+      let paymentRequestSent = false;
 
       mockFetchWithPayment.mockImplementation(async () => {
         const afterHook = mockX402Client.onAfterPaymentCreation.mock.calls[0]?.[0];
@@ -599,19 +601,20 @@ describe("X402ActionProvider", () => {
               network: "base-sepolia",
               asset: "0x456",
               amount: "500000",
-              payTo: "0xrecipient",
+              payTo: MOCK_PAY_TO,
             },
             paymentPayload: {
               x402Version: 2,
               payload: {
                 authorization: {
                   value: "500000",
-                  to: "0xrecipient",
+                  to: MOCK_PAY_TO,
                 },
               },
             },
           });
         }
+        paymentRequestSent = true;
         return createMockResponse({
           status: 200,
           data: { message: "Paid content" },
@@ -632,13 +635,15 @@ describe("X402ActionProvider", () => {
           asset: "0x456",
           amount: "10000",
           price: null,
-          payTo: "0xrecipient",
+          payTo: MOCK_PAY_TO,
         },
       });
 
       const parsedResult = JSON.parse(result);
       expect(parsedResult.error).toBe(true);
       expect(parsedResult.message).toBe("Payment authorization mismatch");
+      expect(parsedResult.status).toBe("error");
+      expect(paymentRequestSent).toBe(false);
     });
 
     it("should report null paymentUsed when server returns 200 without creating a payment", async () => {
