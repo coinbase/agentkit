@@ -646,6 +646,59 @@ describe("X402ActionProvider", () => {
       expect(paymentRequestSent).toBe(false);
     });
 
+    it("should require exact recipient match for non-EVM address formats", async () => {
+      mockGetX402Networks.mockReturnValue(["base-sepolia"]);
+      const svmPayTo = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
+      let paymentRequestSent = false;
+
+      mockFetchWithPayment.mockImplementation(async () => {
+        const afterHook = mockX402Client.onAfterPaymentCreation.mock.calls[0]?.[0];
+        if (afterHook) {
+          await afterHook({
+            paymentRequired: { x402Version: 2, accepts: [] },
+            selectedRequirements: {
+              scheme: "exact",
+              network: "base-sepolia",
+              asset: "0x456",
+              amount: "10000",
+              payTo: svmPayTo,
+            },
+            paymentPayload: {
+              x402Version: 2,
+              payload: { authorization: { value: "10000", to: svmPayTo.toLowerCase() } },
+            },
+          });
+        }
+        paymentRequestSent = true;
+        return createMockResponse({
+          status: 200,
+          data: { message: "Paid content" },
+          headers: { "content-type": "application/json" },
+        });
+      });
+
+      const result = await provider.retryWithX402(makeMockWalletProvider("base-sepolia"), {
+        url: "https://www.x402.org/protected",
+        method: "GET",
+        headers: null,
+        queryParams: null,
+        body: null,
+        selectedPaymentOption: {
+          scheme: "exact",
+          network: "base-sepolia",
+          maxAmountRequired: null,
+          asset: "0x456",
+          amount: "10000",
+          price: null,
+          payTo: svmPayTo,
+        },
+      });
+
+      const parsedResult = JSON.parse(result);
+      expect(parsedResult.message).toBe("Payment authorization mismatch");
+      expect(paymentRequestSent).toBe(false);
+    });
+
     it("should report null paymentUsed when server returns 200 without creating a payment", async () => {
       mockGetX402Networks.mockReturnValue(["base-sepolia"]);
       mockFetchWithPayment.mockResolvedValue(

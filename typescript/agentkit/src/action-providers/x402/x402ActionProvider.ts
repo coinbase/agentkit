@@ -1,4 +1,4 @@
-import { getAddress } from "viem";
+import { getAddress, isAddress } from "viem";
 import { z } from "zod";
 import { ActionProvider } from "../actionProvider";
 import { Network } from "../../network";
@@ -490,14 +490,11 @@ DO NOT use this action directly without first trying make_http_request!`,
           req,
           args.selectedPaymentOption,
         );
-        let signedPayToMatches = signedPayTo === req.payTo;
-        if (walletProvider instanceof EvmWalletProvider) {
-          try {
-            signedPayToMatches = getAddress(signedPayTo) === getAddress(req.payTo);
-          } catch {
-            signedPayToMatches = false;
-          }
-        }
+        // EVM addresses are case-insensitive; other formats (e.g. base58 SVM) must match exactly.
+        const signedPayToMatches =
+          isAddress(signedPayTo, { strict: false }) && isAddress(req.payTo, { strict: false })
+            ? getAddress(signedPayTo) === getAddress(req.payTo)
+            : signedPayTo === req.payTo;
 
         const authMatches =
           signedAmount !== undefined &&
