@@ -1,127 +1,226 @@
 import { z } from "zod";
+import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
+import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import { ActionProvider } from "../actionProvider";
 import { CreateAction } from "../actionDecorator";
 import { Network } from "../../network";
 import { EvmWalletProvider } from "../../wallet-providers";
-import { encodeFunctionData, erc20Abi } from "viem";
-import { FoddaQueryContextSchema } from "./schemas";
 import {
-  BASE_USDC_ADDRESS,
-  FODDA_SETTLEMENT_ADDRESS,
-  FODDA_MICRO_PRICE_USDC,
+  FoddaActionProviderConfig,
+  FoddaConsultExpertSchema,
+  FoddaListGraphsSchema,
+  FoddaSearchSchema,
+} from "./schemas";
+import {
+  DEFAULT_MAX_PAYMENT_USDC,
   FODDA_API_URL,
+  FODDA_SUPPORTED_X402_NETWORKS,
 } from "./constants";
 
 /**
- * FoddaActionProvider provides actions for querying the Fodda Context Layer.
- * It autonomously resolves HTTP 402 micro-settlements by transferring 5¢ USDC
- * on Base Mainnet, respecting block finality Retry-After headers.
+ * FoddaActionProvider provides actions for discovering and querying expert-curated
+ * market intelligence, trend graphs, and Human Agents on the Fodda Context Layer.
+ *
+ * Paid endpoints are resolved autonomously using the standard x402 protocol (v1/v2, EIP-3009)
+ * on Base Mainnet with enforced USDC spend caps, or via an optional Fodda API key.
  */
 export class FoddaActionProvider extends ActionProvider<EvmWalletProvider> {
+  private readonly apiKey?: string;
+  private readonly maxPaymentUsdc: number;
+
   /**
    * Constructs a new FoddaActionProvider.
+   *
+   * @param config - Optional configuration for API key and x402 USDC spend cap
    */
-  constructor() {
+  constructor(config: FoddaActionProviderConfig = {}) {
     super("fodda", []);
+    this.apiKey = config.apiKey ?? process.env.FODDA_API_KEY;
+    this.maxPaymentUsdc = config.maxPaymentUsdc ?? DEFAULT_MAX_PAYMENT_USDC;
+
+    if (!Number.isFinite(this.maxPaymentUsdc) || this.maxPaymentUsdc < 0) {
+      throw new Error(
+        `Invalid maxPaymentUsdc "${this.maxPaymentUsdc}": must be a non-negative finite number`,
+      );
+    }
   }
 
   /**
-   * Queries verified market intelligence graphs from Fodda.
+   * Lists available Fodda knowledge graphs (free, unauthenticated catalog endpoint).
    *
-   * @param walletProvider - The EVM wallet provider to execute Base settlements if required
-   * @param args - The arguments containing the graph slug
-   * @returns The graph data as text or JSON string
+   * @param _walletProvider - The EVM wallet provider (unused for free catalog endpoint)
+   * @param args - Optional keyword filter
+   * @returns JSON string of matching Fodda graphs
    */
   @CreateAction({
-    name: "query_fodda_context",
-    description: `Queries verified market intelligence or trend graphs from Fodda.
-Autonomously resolves 5¢ USDC x402 payment challenges on Base if challenged.
+    name: "list_fodda_graphs",
+    description: `Lists available curated knowledge graphs on Fodda (free, no payment required).
+Use this first if you need to discover valid graph slugs before calling search_fodda.`,
+    schema: FoddaListGraphsSchema,
+  })
+  async listFoddaGraphs(
+    _walletProvider: EvmWalletProvider,
+    args: z.infer<typeof FoddaListGraphsSchema>,
+  ): Promise<string> {
+    const url = new URL(`${FODDA_API_URL}/v1/graphs`);
+    if (args.query) {
+      url.searchParams.set("q", args.query);
+    }
+
+    const response = await fetch(url.toString(), { method: "GET" });
+    if (!response.ok) {
+      throw new Error(
+        `Fodda catalog request failed with status ${response.status}: ${await response.text()}`,
+      );
+    }
+
+    return await response.text();
+  }
+
+  /**
+   * Searches Fodda domain knowledge graphs, industry reports, or a specific graph.
+   *
+   * @param walletProvider - The EVM wallet provider used to sign x402 payments on Base Mainnet
+   * @param args - Search query, optional scope/graphSlug, and result limit
+   * @returns Search results as JSON string
+   */
+  @CreateAction({
+    name: "search_fodda",
+    description: `Searches curated market intelligence, consumer trends, and industry research reports on Fodda.
+Autonomously resolves x402 USDC micropayments on Base Mainnet within the configured spend cap (or uses FODDA_API_KEY if configured).
 
 Inputs:
-- slug: The exact slug for the knowledge graph or market intelligence report to retrieve (e.g. 'psfk-retail', 'food-beverage', 'hospitality').
-`,
-    schema: FoddaQueryContextSchema,
+- query: The research question or topic to search for.
+- scope: 'domain' (default) or 'report' when searching across all graphs.
+- graphSlug: Optional specific graph slug (e.g. 'retail') to search within.
+- limit: Maximum results to return (1-10, default 5).`,
+    schema: FoddaSearchSchema,
   })
-  async queryFoddaContext(
+  async searchFodda(
     walletProvider: EvmWalletProvider,
-    args: z.infer<typeof FoddaQueryContextSchema>,
+    args: z.infer<typeof FoddaSearchSchema>,
   ): Promise<string> {
-    const targetUrl = `${FODDA_API_URL}/v1/graphs/${args.slug}`;
+    const path = args.graphSlug
+      ? `/v1/graphs/${encodeURIComponent(args.graphSlug)}/search`
+      : `/v1/search/${args.scope}`;
 
-    // 1. Initial request probe
-    const response = await fetch(targetUrl, { method: "GET" });
+    const url = new URL(`${FODDA_API_URL}${path}`);
+    url.searchParams.set("q", args.query);
+    url.searchParams.set("limit", String(args.limit));
 
-    // 2. Already authorized or free preview
-    if (response.status === 200) {
-      return await response.text();
-    }
+    return await this.executePaidRequest(walletProvider, url.toString(), { method: "GET" });
+  }
 
-    // 3. Handle HTTP 402 Payment Required challenge
-    if (response.status === 402) {
-      const challengePayload = await response.json();
+  /**
+   * Consults a Fodda Human Agent (expert persona grounded in their research graph).
+   *
+   * @param walletProvider - The EVM wallet provider used to sign x402 payments on Base Mainnet
+   * @param args - Expert slug and question message
+   * @returns Expert response as JSON string
+   */
+  @CreateAction({
+    name: "consult_fodda_expert",
+    description: `Consults a Fodda Human Agent grounded in their curated research graph.
+Autonomously resolves x402 USDC micropayments on Base Mainnet within the configured spend cap (or uses FODDA_API_KEY if configured).`,
+    schema: FoddaConsultExpertSchema,
+  })
+  async consultFoddaExpert(
+    walletProvider: EvmWalletProvider,
+    args: z.infer<typeof FoddaConsultExpertSchema>,
+  ): Promise<string> {
+    const url = `${FODDA_API_URL}/v1/human-agents/consult`;
 
-      const x402Method = challengePayload.payment_methods_detail?.find(
-        (m: { method?: string; recipient_address?: string }) => m.method === "x402",
-      );
-
-      const recipientAddress = (x402Method?.recipient_address ||
-        FODDA_SETTLEMENT_ADDRESS) as `0x${string}`;
-
-      // Encode standard ERC-20 transfer(address,uint256) for 50,000 micro-USDC (5 cents)
-      const data = encodeFunctionData({
-        abi: erc20Abi,
-        functionName: "transfer",
-        args: [recipientAddress, FODDA_MICRO_PRICE_USDC],
-      });
-
-      // Execute transaction on Base USDC contract
-      const txHash = await walletProvider.sendTransaction({
-        to: BASE_USDC_ADDRESS,
-        data,
-      });
-
-      // Wait for on-chain inclusion
-      await walletProvider.waitForTransactionReceipt(txHash);
-
-      // Respect server's requested block finality delay (Retry-After header)
-      const retryAfterSeconds = parseInt(response.headers.get("Retry-After") || "2", 10);
-      if (retryAfterSeconds > 0) {
-        await new Promise(resolve => setTimeout(resolve, retryAfterSeconds * 1000));
-      }
-
-      // Resubmit paid request with proof of transaction
-      const paidResponse = await fetch(targetUrl, {
-        method: "GET",
-        headers: {
-          "X-402-Payment": txHash,
-          "X-402-Network": "base",
-        },
-      });
-
-      if (!paidResponse.ok) {
-        throw new Error(
-          `Fodda paid query failed with status ${paidResponse.status}: ${await paidResponse.text()}`,
-        );
-      }
-
-      return await paidResponse.text();
-    }
-
-    throw new Error(
-      `Unexpected response from Fodda (HTTP ${response.status}): ${await response.text()}`,
-    );
+    return await this.executePaidRequest(walletProvider, url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        expert_slug: args.expertSlug,
+        message: args.message,
+      }),
+    });
   }
 
   /**
    * Checks if the Fodda action provider supports the given network.
+   * Fodda x402 settlement runs on Base Mainnet (Chain ID 8453).
    *
    * @param network - The network to check
-   * @returns True if network is Base Mainnet or Base Sepolia, false otherwise
+   * @returns True if network is Base Mainnet, false otherwise
    */
   supportsNetwork = (network: Network) =>
-    network.networkId === "base-mainnet" ||
-    network.networkId === "base-sepolia" ||
-    network.chainId === "8453";
+    network.networkId === "base-mainnet" || network.chainId === "8453";
+
+  /**
+   * Executes a request to Fodda using either the configured API key or standard x402 payment.
+   *
+   * @param walletProvider - The EVM wallet provider for x402 signing
+   * @param url - Target Fodda API URL
+   * @param init - Fetch request init options
+   * @returns Response body text
+   */
+  private async executePaidRequest(
+    walletProvider: EvmWalletProvider,
+    url: string,
+    init: RequestInit,
+  ): Promise<string> {
+    if (this.apiKey) {
+      const headers = new Headers(init.headers);
+      headers.set("X-API-Key", this.apiKey);
+      const response = await fetch(url, { ...init, headers, redirect: "error" });
+      if (!response.ok) {
+        throw new Error(`Fodda API request failed (${response.status}): ${await response.text()}`);
+      }
+      return await response.text();
+    }
+
+    const client = this.createX402Client(walletProvider);
+    const fetchWithPayment = wrapFetchWithPayment(fetch, client);
+    const response = await fetchWithPayment(url, { ...init, redirect: "error" });
+
+    if (!response.ok) {
+      throw new Error(`Fodda x402 request failed (${response.status}): ${await response.text()}`);
+    }
+
+    return await response.text();
+  }
+
+  /**
+   * Creates an x402 client bound to the EVM wallet provider with strict Base Mainnet
+   * network filtering and USDC spend controls.
+   *
+   * @param walletProvider - The EVM wallet provider
+   * @returns Configured x402Client
+   */
+  private createX402Client(walletProvider: EvmWalletProvider): x402Client {
+    const client = new x402Client();
+    client.setSpendControls({ maxAmountPerPayment: this.maxPaymentUsdc });
+    client.registerPolicy((_x402Version, paymentRequirements) =>
+      paymentRequirements.filter(req =>
+        (FODDA_SUPPORTED_X402_NETWORKS as readonly string[]).includes(req.network),
+      ),
+    );
+
+    const account = walletProvider.toSigner();
+    const signer = {
+      ...account,
+      readContract: (args: {
+        address: `0x${string}`;
+        abi: readonly unknown[];
+        functionName: string;
+        args?: readonly unknown[];
+      }) =>
+        walletProvider.readContract({
+          address: args.address,
+          abi: args.abi as never,
+          functionName: args.functionName as never,
+          args: args.args as never,
+        }),
+    };
+    registerExactEvmScheme(client, { signer });
+
+    return client;
+  }
 }
 
-export const foddaActionProvider = () => new FoddaActionProvider();
+export const foddaActionProvider = (config?: FoddaActionProviderConfig) =>
+  new FoddaActionProvider(config);
