@@ -24,7 +24,7 @@ tests/action_providers/botsrated/
 
 ## Actions
 
-- `preflight`: Look up an x402 seller or MCP server before paying it (`GET /v1/preflight`, free and unlimited).
+- `preflight`: Look up an x402 seller or MCP server before paying it (`GET /v1/preflight`, free; a per-IP daily limit applies, see https://botsrated.com/pricing.json).
   - Optionally pass the `pay_to` and `network` of the x402 payment option you are about to pay. `payToCheck` is `matches_observed` only when BotsRated's own probe saw that payTo on that network; `listing_only` and `not_seen` tell the agent to ask the user first.
   - Uncovered hosts return `covered: false`, which is not a judgment of the seller.
 - `check_host`: Detailed measured facts for one host (`GET /v1/check`), served from BotsRated's free daily quota (see [botsrated.com/pricing.json](https://botsrated.com/pricing.json)). Once the quota is used up, BotsRated answers with an x402 `402` (USDC on Base); this action does **not** pay and returns `paymentRequired: true` with the quoted price instead.
