@@ -178,6 +178,23 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>ARL</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>get_arl_agent</code></td>
+    <td width="768">Looks up an agent by its ERC-8004 number on Base and returns its verified work record on ARL Protocol.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_arl_agent_score</code></td>
+    <td width="768">Reads an agent's ARL score, computed from verified outcomes only, with the outcomes it is based on.</td>
+</tr>
+<tr>
+    <td width="200"><code>list_arl_validators</code></td>
+    <td width="768">Lists the validators staked on ARL's verified evaluators, with their stake, votes and slashes.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Base Account</strong></summary>
 <table width="100%">
 <tr>
