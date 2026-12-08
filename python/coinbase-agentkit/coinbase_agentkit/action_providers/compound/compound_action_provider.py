@@ -276,6 +276,16 @@ Important notes:
             validated_args = CompoundBorrowSchema(**args)
             comet_address = self._get_comet_address(wallet_provider.get_network())
             base_token_address = get_base_token_address(wallet_provider, comet_address)
+            requested_token_address = self._get_asset_address(
+                wallet_provider.get_network(), validated_args.asset_id
+            )
+
+            if requested_token_address.lower() != base_token_address.lower():
+                return (
+                    f"Error: Cannot borrow {validated_args.asset_id} from this Compound market. "
+                    "Only the market base asset can be borrowed."
+                )
+
             base_token_decimals = get_token_decimals(wallet_provider, base_token_address)
 
             # Convert human-readable amount to atomic amount
@@ -355,6 +365,13 @@ Important notes:
             token_address = self._get_asset_address(
                 wallet_provider.get_network(), validated_args.asset_id
             )
+            base_token_address = get_base_token_address(wallet_provider, comet_address)
+
+            if token_address.lower() != base_token_address.lower():
+                return (
+                    f"Error: Cannot repay {validated_args.asset_id} in this Compound market. "
+                    "Only the market base asset can be repaid."
+                )
 
             # Check wallet balance before proceeding
             token_balance = get_token_balance(wallet_provider, token_address)
