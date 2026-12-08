@@ -1,0 +1,1 @@
+Added a qstate notary action provider: `notarize_hash` ($0.01) and `notarize_batch` ($0.10) get post-quantum notary receipts (ML-DSA-87 + SLH-DSA) paid in USDC on Base over x402 with a `max_payment_usdc` cap, and `verify_receipt` checks them for free.
