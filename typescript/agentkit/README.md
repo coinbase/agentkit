@@ -485,6 +485,27 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>iAfri</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>iafri_tx_guard</code></td>
+    <td width="768">Pre-transaction security gate via iAfri x402 ($0.002 USDC) evaluating recipient EVM address, token, USD value, and chain before signing.</td>
+</tr>
+<tr>
+    <td width="200"><code>iafri_ofac_screen</code></td>
+    <td width="768">Live US Treasury OFAC SDN sanctions screening via iAfri x402 ($0.001 USDC) for wallet addresses and entity/individual names.</td>
+</tr>
+<tr>
+    <td width="200"><code>iafri_base_swap_quote</code></td>
+    <td width="768">Live Base mainnet DEX swap quote via iAfri x402 ($0.001 USDC) powered by KyberSwap Aggregator with Velora fallback.</td>
+</tr>
+<tr>
+    <td width="200"><code>iafri_perp_funding_arb</code></td>
+    <td width="768">Cross-venue perpetual futures funding rate arbitrage scanner via iAfri x402 ($0.002 USDC) across Hyperliquid, Binance, Bybit, and dYdX.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Messari</strong></summary>
 <table width="100%">
 <tr>
