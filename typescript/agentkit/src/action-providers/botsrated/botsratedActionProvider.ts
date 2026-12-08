@@ -72,7 +72,8 @@ function isFreeQuotaAnswer(body: unknown): boolean {
 function isBotsRatedCheckPayment(o: PaymentOption, maxAtomic: bigint): boolean {
   if (!o || typeof o !== "object") return false;
   const extra = o.extra ?? {};
-  const timeout = o.maxTimeoutSeconds ?? MAX_TIMEOUT_SECONDS;
+  // A quote with no maxTimeoutSeconds is refused; it is not read as the longest window.
+  const timeout = o.maxTimeoutSeconds;
   return (
     typeof extra === "object" &&
     !Array.isArray(extra) &&

@@ -401,6 +401,7 @@ describe("BotsRatedActionProvider", () => {
       ["paymentFlow extra", { ...CHECK_TERMS, accepts: [{ ...ok, extra: { paymentFlow: "x" } }] }],
       ["long timeout", { ...CHECK_TERMS, accepts: [{ ...ok, maxTimeoutSeconds: 86400 }] }],
       ["string timeout", { ...CHECK_TERMS, accepts: [{ ...ok, maxTimeoutSeconds: "300" }] }],
+      ["missing timeout", { ...CHECK_TERMS, accepts: [{ ...ok, maxTimeoutSeconds: undefined }] }],
       ["x402 v1", { ...CHECK_TERMS, x402Version: 1 }],
     ];
     it.each(cases)("rejects %s before any payment", async (_name, terms) => {
