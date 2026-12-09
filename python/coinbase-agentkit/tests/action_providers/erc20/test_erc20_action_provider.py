@@ -231,10 +231,14 @@ def test_approve_schema_negative_amount():
         ApproveSchema(**invalid_input)
 
 
-def test_approve_success(mock_wallet):
-    """Test successful approve call."""
+@pytest.mark.parametrize(
+    ("amount", "expected_atomic_amount"),
+    [("100", 100_000_000), ("0", 0), ("1.000001", 1_000_001)],
+)
+def test_approve_success(mock_wallet, amount, expected_atomic_amount):
+    """Test that approve encodes the exact allowance for a six-decimal token."""
     args = {
-        "amount": "100",
+        "amount": amount,
         "contract_address": MOCK_CONTRACT_ADDRESS,
         "spender_address": MOCK_SPENDER,
     }
@@ -250,14 +254,11 @@ def test_approve_success(mock_wallet):
 
         response = provider.approve(mock_wallet, args)
 
-    # Calculate expected amount in atomic units
-    amount_in_atomic = int(float(args["amount"]) * (10**MOCK_DECIMALS))
-
     contract = Web3().eth.contract(
         address=Web3().to_checksum_address(MOCK_CONTRACT_ADDRESS), abi=ERC20_ABI
     )
     expected_data = contract.encode_abi(
-        "approve", [Web3().to_checksum_address(MOCK_SPENDER), amount_in_atomic]
+        "approve", [Web3().to_checksum_address(MOCK_SPENDER), expected_atomic_amount]
     )
 
     mock_wallet.send_transaction.assert_called_once_with(
