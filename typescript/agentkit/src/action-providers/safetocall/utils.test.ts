@@ -1,0 +1,133 @@
+import {
+  buildCheckUrl,
+  formatAnswer,
+  freeTierMessage,
+  malformedReason,
+  normalizeEvidence,
+  normalizeVerdict,
+  parseBody,
+  parsePaymentRequired,
+  summarizePaymentOptions,
+  utcDay,
+} from "./utils";
+
+describe("SafeToCall utils", () => {
+  describe("normalizeVerdict", () => {
+    it.each(["no_flags_found", "caution", "stop"])("keeps %s", verdict => {
+      expect(normalizeVerdict(verdict)).toEqual({ verdict });
+    });
+
+    it("does not map 'safe' (or other spellings) to no_flags_found", () => {
+      expect(normalizeVerdict("safe")).toEqual({ verdict: null, asReturned: "safe" });
+      expect(normalizeVerdict("Caution")).toEqual({ verdict: null, asReturned: "Caution" });
+    });
+
+    it("returns null for missing or unknown values", () => {
+      expect(normalizeVerdict(undefined)).toEqual({ verdict: null });
+      expect(normalizeVerdict(null)).toEqual({ verdict: null });
+      expect(normalizeVerdict("maybe")).toEqual({ verdict: null, asReturned: "maybe" });
+    });
+  });
+
+  it("formats the UTC day", () => {
+    expect(utcDay(new Date("2026-12-09T23:59:59Z"))).toBe("2026-12-09");
+  });
+
+  it("builds the free-tier message", () => {
+    expect(freeTierMessage("0xAbC", "2026-12-09")).toBe("SafeToCall free tier|0xAbC|2026-12-09");
+  });
+
+  it("builds check URLs", () => {
+    expect(buildCheckUrl("https://safetocall.xyz//", 1, "0xabc")).toBe(
+      "https://safetocall.xyz/v1/contract/1/0xabc",
+    );
+    expect(buildCheckUrl("https://safetocall.xyz", 8453, "0xabc", 30)).toBe(
+      "https://safetocall.xyz/v1/contract/8453/0xabc?days=30",
+    );
+  });
+
+  describe("parsePaymentRequired", () => {
+    const required = { x402Version: 2, accepts: [{ network: "eip155:8453", amount: "20000" }] };
+
+    it("reads the base64 header", () => {
+      const header = Buffer.from(JSON.stringify(required)).toString("base64");
+      expect(parsePaymentRequired(header, "")).toEqual(required);
+    });
+
+    it("falls back to the body", () => {
+      expect(parsePaymentRequired("%%%", JSON.stringify(required))).toEqual(required);
+      expect(parsePaymentRequired(null, JSON.stringify(required))).toEqual(required);
+    });
+
+    it("returns null when nothing is parseable", () => {
+      expect(parsePaymentRequired(null, "not json")).toBeNull();
+      expect(parsePaymentRequired(null, JSON.stringify({ hello: 1 }))).toBeNull();
+    });
+
+    it("summarizes options", () => {
+      expect(summarizePaymentOptions(required)).toEqual([
+        {
+          scheme: undefined,
+          network: "eip155:8453",
+          asset: undefined,
+          amount: "20000",
+          payTo: undefined,
+        },
+      ]);
+      expect(summarizePaymentOptions(null)).toEqual([]);
+    });
+  });
+
+  it("parses bodies", () => {
+    expect(parseBody('{"a":1}')).toEqual({ a: 1 });
+    expect(parseBody("plain")).toBe("plain");
+  });
+
+  it("formats an answer without evidence or verdict", () => {
+    const out = formatAnswer({ reason: "x" }, { chainId: 1, address: "0xabc" });
+    expect(out.verdict).toBeNull();
+    expect(out.verdict_meaning).toBe("verdict missing or not recognized; treated as no verdict");
+    expect(out.evidence).toEqual([]);
+    expect(out.not_checked).toEqual([]);
+    expect(out.request).toEqual({ chain_id: 1, address: "0xabc", days: null });
+  });
+
+  it("normalizes evidence to {label, what, url}, reading label first, then what", () => {
+    expect(
+      normalizeEvidence([
+        { label: "address", what: "address", url: "u1" },
+        { what: "proxy implementation", url: "u2" },
+        "not an object",
+      ]),
+    ).toEqual([
+      { label: "address", what: "address", url: "u1" },
+      { label: "proxy implementation", what: "proxy implementation", url: "u2" },
+    ]);
+    expect(normalizeEvidence(undefined)).toEqual([]);
+  });
+
+  describe("malformedReason", () => {
+    const base = { verdict: "no_flags_found", not_checked: ["logic bugs"] };
+
+    it("accepts a well-formed answer", () => {
+      expect(malformedReason(base)).toBeNull();
+      expect(
+        malformedReason({ ...base, token: { checks_passed: true, checks_not_passed: [] } }),
+      ).toBeNull();
+    });
+
+    it("requires a non-empty not_checked list", () => {
+      expect(malformedReason({ verdict: "caution" })).toBe("not_checked missing or empty");
+      expect(malformedReason({ ...base, not_checked: [] })).toBe("not_checked missing or empty");
+    });
+
+    it("requires token.checks_passed for a token no_flags_found", () => {
+      const token = { checks_passed: false, checks_not_passed: ["simulation did not run"] };
+      expect(malformedReason({ ...base, token })).toContain("token.checks_passed");
+      expect(malformedReason({ ...base, verdict: "caution", token })).toBeNull();
+      const out = formatAnswer({ ...base, token }, { chainId: 1, address: "0xabc" });
+      expect(out.verdict).toBeNull();
+      expect(out.malformed).toContain("token.checks_passed");
+    });
+  });
+});
