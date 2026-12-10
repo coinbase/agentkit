@@ -1,0 +1,1 @@
+Added new OursMeme action provider for discovering and trading Pyth-powered perpetual markets (11 feeds, 0.02% OI-balancing fee, 0% profit haircut) and managing zero-lockup GM/MLV liquidity pools on BNB Smart Chain.
