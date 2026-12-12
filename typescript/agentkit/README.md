@@ -485,6 +485,43 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Hyperliquid</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>get_mids</code></td>
+    <td width="768">Retrieves current mid prices for Hyperliquid perp and spot markets.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_l2_book</code></td>
+    <td width="768">Retrieves the level 2 order book snapshot for one coin, with the spread.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_candles</code></td>
+    <td width="768">Retrieves OHLCV candles for one coin at a chosen interval.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_perp_meta_and_asset_ctxs</code></td>
+    <td width="768">Retrieves the perp universe with mark price, funding rate, open interest and 24h volume.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_funding_history</code></td>
+    <td width="768">Retrieves historical hourly funding rates for one perp coin.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_clearinghouse_state</code></td>
+    <td width="768">Retrieves the public perp account summary for an address, including open positions.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_open_orders</code></td>
+    <td width="768">Retrieves the open orders for a public address.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_spot_balances</code></td>
+    <td width="768">Retrieves the spot token balances for a public address.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Messari</strong></summary>
 <table width="100%">
 <tr>
