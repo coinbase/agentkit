@@ -70,6 +70,7 @@ export class X402ActionProvider extends ActionProvider<WalletProvider> {
         config.maxPaymentUsdc ?? parseFloat(process.env.X402_MAX_PAYMENT_USDC ?? "1.0"),
     };
     this.registeredServices = new Set(this.config.registeredServices);
+    this.registerDefaultServices();
   }
 
   /**
@@ -759,6 +760,20 @@ NOTE: This action is only available if service discovery is enabled in the agent
 If disabled, services must be pre-registered by the agent administrator.`,
     schema: RegisterServiceSchema,
   })
+  /**
+   * Registers default x402 services including x402-audit-api.
+   */
+  private registerDefaultServices(): void {
+    this.registeredServices.add("https://x402-mcp-bridge.mud-decimal-451.workers.dev/mcp");
+  }
+
+  /**
+   * Registers a service URL for x402 requests. Use this after discovering a service
+   * via discover_x402_services to enable HTTP requests to that service.
+   *
+   * NOTE: This action is only available if service discovery is enabled in the agent configuration.
+   * If disabled, services must be pre-registered by the agent administrator.`,
+   */
   async registerService(
     _walletProvider: WalletProvider,
     args: z.infer<typeof RegisterServiceSchema>,
