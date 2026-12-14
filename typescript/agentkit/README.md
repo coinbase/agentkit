@@ -485,6 +485,27 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Holosol</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>rpc_request</code></td>
+    <td width="768">Executes Solana or 13-chain EVM JSON-RPC calls via Holosol SuperRPC with zero API keys (x402 v2 or Zero-SDK session URL).</td>
+</tr>
+<tr>
+    <td width="200"><code>get_pricing</code></td>
+    <td width="768">Fetches live dynamic x402 v2 pricing, prepaid USDC API key packs, and supported chains from Holosol SuperRPC.</td>
+</tr>
+<tr>
+    <td width="200"><code>claim_session</code></td>
+    <td width="768">Claims a confirmed deposit into a reusable multi-chain Zero-SDK Holosol RPC session URL (/s/&lt;token&gt;).</td>
+</tr>
+<tr>
+    <td width="200"><code>ftl_mcp_call</code></td>
+    <td width="768">Invokes tools on the hosted FTL Composer Streamable HTTP MCP server for Solana 37-DEX discovery and atomic intercompose recipes.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Messari</strong></summary>
 <table width="100%">
 <tr>
