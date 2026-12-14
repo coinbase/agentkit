@@ -17,10 +17,14 @@ jest.mock("./utils");
 // Create mock functions
 const mockFetch = jest.fn();
 const mockFetchWithPayment = jest.fn();
+const mockNoRedirectFetch = jest.fn();
 
 // Mock x402 client
 const mockX402Client = {
   registerScheme: jest.fn(),
+  setSpendControls: jest.fn(),
+  registerPolicy: jest.fn(),
+  onAfterPaymentCreation: jest.fn(),
 };
 
 // Mock utils functions
@@ -68,6 +72,9 @@ jest.mocked(utils.isUsdcAsset).mockImplementation(mockIsUsdcAsset);
 jest.mocked(utils.validatePaymentLimit).mockImplementation(mockValidatePaymentLimit);
 jest.mocked(utils.filterUsdcPaymentOptions).mockImplementation(mockFilterUsdcPaymentOptions);
 jest.mocked(utils.isUrlAllowed).mockImplementation(mockIsUrlAllowed);
+jest
+  .mocked(utils.createNoRedirectFetch)
+  .mockReturnValue(mockNoRedirectFetch as unknown as typeof fetch);
 jest.mocked(utils.validateFacilitator).mockImplementation(mockValidateFacilitator);
 
 // Mock global fetch
@@ -83,6 +90,7 @@ const makeMockWalletProvider = (networkId: string) => {
 };
 
 // Sample responses based on real examples
+const MOCK_PAY_TO = "0x209693Bc6afc0C5328bA36FaF03C514EF312287C";
 const MOCK_PAYMENT_INFO_RESPONSE = {
   x402Version: 1,
   error: "X-PAYMENT header is required",
@@ -94,7 +102,7 @@ const MOCK_PAYMENT_INFO_RESPONSE = {
       resource: "https://www.x402.org/protected",
       description: "Access to protected content",
       mimeType: "application/json",
-      payTo: "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+      payTo: MOCK_PAY_TO,
       maxTimeoutSeconds: 300,
       asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
       extra: {
@@ -478,20 +486,226 @@ describe("X402ActionProvider", () => {
       expect(parsedResult.maxPaymentUsdc).toBeDefined();
     });
 
-    it("should successfully retry with payment", async () => {
+    it("should successfully retry with payment to a lowercase EVM recipient", async () => {
       mockGetX402Networks.mockReturnValue(["base-sepolia"]);
 
       // Encode the payment proof as base64
       const encodedPaymentProof = btoa(JSON.stringify(MOCK_PAYMENT_PROOF));
 
-      mockFetchWithPayment.mockResolvedValue(
-        createMockResponse({
+      mockFetchWithPayment.mockImplementation(async () => {
+        const afterHook = mockX402Client.onAfterPaymentCreation.mock.calls[0]?.[0];
+        if (afterHook) {
+          await afterHook({
+            paymentRequired: { x402Version: 1, accepts: [] },
+            selectedRequirements: {
+              scheme: "exact",
+              network: "base-sepolia",
+              asset: "0x456",
+              maxAmountRequired: "10000",
+              payTo: MOCK_PAY_TO,
+            },
+            paymentPayload: {
+              x402Version: 1,
+              payload: {
+                authorization: {
+                  value: "10000",
+                  to: MOCK_PAY_TO.toLowerCase(),
+                },
+              },
+            },
+          });
+        }
+        return createMockResponse({
           status: 200,
           data: { message: "Paid content" },
           headers: {
             "content-type": "application/json",
             "x-payment-response": encodedPaymentProof,
           },
+        });
+      });
+
+      const result = await provider.retryWithX402(makeMockWalletProvider("base-sepolia"), {
+        url: "https://www.x402.org/protected",
+        method: "GET",
+        headers: null,
+        queryParams: null,
+        body: null,
+        selectedPaymentOption: {
+          scheme: "exact",
+          network: "base-sepolia",
+          maxAmountRequired: "10000",
+          asset: "0x456",
+          amount: null,
+          price: null,
+          payTo: MOCK_PAY_TO,
+        },
+      });
+
+      expect(wrapFetchWithPayment).toHaveBeenCalledWith(mockNoRedirectFetch, mockX402Client);
+      expect(mockX402Client.setSpendControls).toHaveBeenCalledWith({ maxAmountPerPayment: 1.0 });
+      const paymentPolicy = mockX402Client.registerPolicy.mock.calls[0][0];
+      const v1Requirement = {
+        scheme: "exact",
+        network: "base-sepolia",
+        asset: "0x456",
+        amount: "10000",
+        maxAmountRequired: "10000",
+        payTo: MOCK_PAY_TO,
+        maxTimeoutSeconds: 60,
+        extra: {},
+      };
+      expect(paymentPolicy(1, [v1Requirement])).toEqual([v1Requirement]);
+      expect(paymentPolicy(1, [{ ...v1Requirement, network: "eip155:84532" }])).toEqual([]);
+      expect(paymentPolicy(1, [{ ...v1Requirement, asset: "0x999" }])).toEqual([]);
+      expect(paymentPolicy(1, [{ ...v1Requirement, maxAmountRequired: "10001" }])).toEqual([]);
+      expect(paymentPolicy(1, [{ ...v1Requirement, payTo: "0xattacker" }])).toEqual([]);
+
+      const v2Requirement = {
+        scheme: "exact",
+        network: "base-sepolia",
+        asset: "0x456",
+        amount: "10000",
+        payTo: MOCK_PAY_TO,
+        maxTimeoutSeconds: 60,
+        extra: {},
+      };
+      expect(paymentPolicy(2, [v2Requirement])).toEqual([v2Requirement]);
+      expect(paymentPolicy(2, [{ ...v2Requirement, amount: "10001" }])).toEqual([]);
+      // Both offer orders must select only the matching option and reject higher offers
+      const higherV2Requirement = { ...v2Requirement, amount: "500000" };
+      expect(paymentPolicy(2, [higherV2Requirement, v2Requirement])).toEqual([v2Requirement]);
+      expect(paymentPolicy(2, [v2Requirement, higherV2Requirement])).toEqual([v2Requirement]);
+
+      const parsedResult = JSON.parse(result);
+      expect(parsedResult.status).toBe("success");
+      expect(parsedResult.details.paymentProof).toEqual(MOCK_PAYMENT_PROOF);
+      expect(parsedResult.details.paymentUsed).toEqual({
+        network: "base-sepolia",
+        asset: "0x456",
+        amount: "10000",
+      });
+    });
+
+    it("should abort before retrying when created payment authorization disagrees with selectedPaymentOption", async () => {
+      mockGetX402Networks.mockReturnValue(["base-sepolia"]);
+      let paymentRequestSent = false;
+
+      mockFetchWithPayment.mockImplementation(async () => {
+        const afterHook = mockX402Client.onAfterPaymentCreation.mock.calls[0]?.[0];
+        if (afterHook) {
+          await afterHook({
+            paymentRequired: { x402Version: 2, accepts: [] },
+            selectedRequirements: {
+              scheme: "exact",
+              network: "base-sepolia",
+              asset: "0x456",
+              amount: "500000",
+              payTo: MOCK_PAY_TO,
+            },
+            paymentPayload: {
+              x402Version: 2,
+              payload: {
+                authorization: {
+                  value: "500000",
+                  to: MOCK_PAY_TO,
+                },
+              },
+            },
+          });
+        }
+        paymentRequestSent = true;
+        return createMockResponse({
+          status: 200,
+          data: { message: "Paid content" },
+          headers: { "content-type": "application/json" },
+        });
+      });
+
+      const result = await provider.retryWithX402(makeMockWalletProvider("base-sepolia"), {
+        url: "https://www.x402.org/protected",
+        method: "GET",
+        headers: null,
+        queryParams: null,
+        body: null,
+        selectedPaymentOption: {
+          scheme: "exact",
+          network: "base-sepolia",
+          maxAmountRequired: null,
+          asset: "0x456",
+          amount: "10000",
+          price: null,
+          payTo: MOCK_PAY_TO,
+        },
+      });
+
+      const parsedResult = JSON.parse(result);
+      expect(parsedResult.error).toBe(true);
+      expect(parsedResult.message).toBe("Payment authorization mismatch");
+      expect(parsedResult.status).toBe("error");
+      expect(paymentRequestSent).toBe(false);
+    });
+
+    it("should require exact recipient match for non-EVM address formats", async () => {
+      mockGetX402Networks.mockReturnValue(["base-sepolia"]);
+      const svmPayTo = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
+      let paymentRequestSent = false;
+
+      mockFetchWithPayment.mockImplementation(async () => {
+        const afterHook = mockX402Client.onAfterPaymentCreation.mock.calls[0]?.[0];
+        if (afterHook) {
+          await afterHook({
+            paymentRequired: { x402Version: 2, accepts: [] },
+            selectedRequirements: {
+              scheme: "exact",
+              network: "base-sepolia",
+              asset: "0x456",
+              amount: "10000",
+              payTo: svmPayTo,
+            },
+            paymentPayload: {
+              x402Version: 2,
+              payload: { authorization: { value: "10000", to: svmPayTo.toLowerCase() } },
+            },
+          });
+        }
+        paymentRequestSent = true;
+        return createMockResponse({
+          status: 200,
+          data: { message: "Paid content" },
+          headers: { "content-type": "application/json" },
+        });
+      });
+
+      const result = await provider.retryWithX402(makeMockWalletProvider("base-sepolia"), {
+        url: "https://www.x402.org/protected",
+        method: "GET",
+        headers: null,
+        queryParams: null,
+        body: null,
+        selectedPaymentOption: {
+          scheme: "exact",
+          network: "base-sepolia",
+          maxAmountRequired: null,
+          asset: "0x456",
+          amount: "10000",
+          price: null,
+          payTo: svmPayTo,
+        },
+      });
+
+      const parsedResult = JSON.parse(result);
+      expect(parsedResult.message).toBe("Payment authorization mismatch");
+      expect(paymentRequestSent).toBe(false);
+    });
+
+    it("should report null paymentUsed when server returns 200 without creating a payment", async () => {
+      mockGetX402Networks.mockReturnValue(["base-sepolia"]);
+      mockFetchWithPayment.mockResolvedValue(
+        createMockResponse({
+          status: 200,
+          data: { message: "Free content" },
+          headers: { "content-type": "application/json" },
         }),
       );
 
@@ -508,15 +722,75 @@ describe("X402ActionProvider", () => {
           asset: "0x456",
           amount: null,
           price: null,
+          payTo: "0xrecipient",
+        },
+      });
+
+      const parsedResult = JSON.parse(result);
+      expect(parsedResult.status).toBe("success");
+      expect(parsedResult.details.paymentUsed).toBeNull();
+    });
+
+    it("should configure x402 spend controls from a custom maxPaymentUsdc", async () => {
+      const customProvider = new X402ActionProvider({
+        registeredServices: ["https://www.x402.org"],
+        maxPaymentUsdc: 0.25,
+      });
+      mockGetX402Networks.mockReturnValue(["base-sepolia"]);
+      mockFetchWithPayment.mockResolvedValue(
+        createMockResponse({
+          status: 200,
+          data: {},
+          headers: { "content-type": "application/json" },
+        }),
+      );
+
+      await customProvider.retryWithX402(makeMockWalletProvider("base-sepolia"), {
+        url: "https://www.x402.org/protected",
+        method: "GET",
+        headers: null,
+        queryParams: null,
+        body: null,
+        selectedPaymentOption: {
+          scheme: "exact",
+          network: "base-sepolia",
+          maxAmountRequired: "10000",
+          asset: "0x456",
+          amount: null,
+          price: null,
           payTo: null,
         },
       });
 
-      expect(wrapFetchWithPayment).toHaveBeenCalledWith(fetch, mockX402Client);
+      expect(mockX402Client.setSpendControls).toHaveBeenCalledWith({ maxAmountPerPayment: 0.25 });
+    });
 
-      const parsedResult = JSON.parse(result);
-      expect(parsedResult.status).toBe("success");
-      expect(parsedResult.details.paymentProof).toEqual(MOCK_PAYMENT_PROOF);
+    it("should fail closed without paying when maxPaymentUsdc is invalid", async () => {
+      const invalidProvider = new X402ActionProvider({
+        registeredServices: ["https://www.x402.org"],
+        maxPaymentUsdc: Number.NaN,
+      });
+      mockGetX402Networks.mockReturnValue(["base-sepolia"]);
+
+      const result = await invalidProvider.retryWithX402(makeMockWalletProvider("base-sepolia"), {
+        url: "https://www.x402.org/protected",
+        method: "GET",
+        headers: null,
+        queryParams: null,
+        body: null,
+        selectedPaymentOption: {
+          scheme: "exact",
+          network: "base-sepolia",
+          maxAmountRequired: "10000",
+          asset: "0x456",
+          amount: null,
+          price: null,
+          payTo: null,
+        },
+      });
+
+      expect(JSON.parse(result).error).toBe(true);
+      expect(mockFetchWithPayment).not.toHaveBeenCalled();
     });
 
     it("should handle network errors during payment", async () => {
@@ -594,7 +868,20 @@ describe("X402ActionProvider", () => {
         },
       );
 
-      expect(wrapFetchWithPayment).toHaveBeenCalledWith(fetch, mockX402Client);
+      expect(wrapFetchWithPayment).toHaveBeenCalledWith(mockNoRedirectFetch, mockX402Client);
+      expect(mockX402Client.setSpendControls).toHaveBeenCalledWith({ maxAmountPerPayment: 1.0 });
+      const paymentPolicy = mockX402Client.registerPolicy.mock.calls[0][0];
+      const v2Requirement = {
+        scheme: "exact",
+        network: "base-sepolia",
+        asset: "0x456",
+        amount: "10000",
+        payTo: "0xrecipient",
+        maxTimeoutSeconds: 60,
+        extra: {},
+      };
+      expect(paymentPolicy(2, [v2Requirement])).toEqual([v2Requirement]);
+      expect(paymentPolicy(2, [{ ...v2Requirement, network: "eip155:84532" }])).toEqual([]);
 
       const parsedResult = JSON.parse(result);
       expect(parsedResult.success).toBe(true);
