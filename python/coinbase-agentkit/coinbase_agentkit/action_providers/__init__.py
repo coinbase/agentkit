@@ -27,6 +27,10 @@ from .morpho.morpho_action_provider import MorphoActionProvider, morpho_action_p
 from .nillion.nillion_action_provider import NillionActionProvider, nillion_action_provider
 from .onramp.onramp_action_provider import OnrampActionProvider, onramp_action_provider
 from .pyth.pyth_action_provider import PythActionProvider, pyth_action_provider
+from .resolvax.resolvax_action_provider import (
+    ResolvaXActionProvider,
+    resolvax_action_provider,
+)
 from .ssh.ssh_action_provider import SshActionProvider, ssh_action_provider
 from .superfluid.superfluid_action_provider import (
     SuperfluidActionProvider,
@@ -55,6 +59,7 @@ __all__ = [
     "NillionActionProvider",
     "OnrampActionProvider",
     "PythActionProvider",
+    "ResolvaXActionProvider",
     "SshActionProvider",
     "SuperfluidActionProvider",
     "TwitterActionProvider",
@@ -76,6 +81,7 @@ __all__ = [
     "nillion_action_provider",
     "onramp_action_provider",
     "pyth_action_provider",
+    "resolvax_action_provider",
     "ssh_action_provider",
     "superfluid_action_provider",
     "twitter_action_provider",
