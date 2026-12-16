@@ -51,6 +51,7 @@
     "@solana/kit": "^2.1.1",
     "@solana/spl-token": "^0.4.12",
     "@solana/web3.js": "^1.98.1",
+    "@timotheia/sdk": "^0.1.0",
     "@vaultsfyi/sdk": "^2.1.9",
     "@x402/evm": "~2.27.0",
     "@x402/fetch": "~2.27.0",
