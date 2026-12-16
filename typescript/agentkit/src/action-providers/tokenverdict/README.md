@@ -4,6 +4,8 @@ This directory contains the **TokenVerdictActionProvider** implementation, which
 
 It wraps the live [Token Verdict](https://crypto-intel-agent.vercel.app/api/token-verdict) endpoint — a single x402-gated POST ($0.02 USDC on Base, no API key) that returns a verdict card for a Base token: `clean | caution | rug_risk | exit_trap`, a 0-100 score, reasons, and the facts behind them (liquidity, holder concentration, honeypot / mint / tax flags from DexScreener / GeckoTerminal + GoPlus).
 
+Live proof (2026-12-16): the endpoint is cataloged in the Coinbase Bazaar, and an outside payer bought ten $0.02 checks that morning (repeat-payer usage, not a one-off test). Price and request shape (`{ address, chain: "base" }`) are unchanged; an unpaid POST re-verified the $0.02 / `eip155:8453` / known-payTo 402 terms on 2026-12-16.
+
 ## Directory Structure
 
 ```

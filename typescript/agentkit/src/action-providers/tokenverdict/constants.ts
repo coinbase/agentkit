@@ -1,5 +1,8 @@
 /**
  * Token Verdict endpoint. A single x402-gated POST on Base.
+ * Re-verified live (unpaid) 2026-12-16: HTTP 402, accepts[0] = $0.02
+ * (20000 atomic USDC), network eip155:8453, USDC asset, known payTo,
+ * Bazaar serviceName "Token Verdict".
  */
 export const TOKEN_VERDICT_URL = "https://crypto-intel-agent.vercel.app/api/token-verdict";
 
