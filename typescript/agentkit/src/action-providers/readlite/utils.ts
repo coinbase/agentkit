@@ -15,6 +15,11 @@ export interface ReadLitePage {
   excerpt?: string;
   markdown: string;
   wordCount?: number;
+  format?: "markdown" | "text" | "html";
+  content?: string;
+  text?: string;
+  html?: string;
+  truncated?: boolean;
   [key: string]: unknown;
 }
 
@@ -69,7 +74,7 @@ export function decodePaymentRequirements(
 /**
  * Validates the payment an endpoint is asking for before any payment
  * is signed. The check is pinned to the known Read Lite terms:
- * exact scheme, Base mainnet, at most $0.005, and the known payTo.
+ * exact scheme, Base mainnet, at most $0.001, and the known payTo.
  * Anything else must not be paid.
  *
  * @param accepts - Payment options from the 402 response
@@ -90,7 +95,7 @@ export function validateReadLitePayment(
   }
   const amount = option.amount ?? option.maxAmountRequired;
   if (!amount || BigInt(amount) > BigInt(maxPaymentAtomic)) {
-    return `Payment amount "${amount}" exceeds the $0.005 Read Lite price`;
+    return `Payment amount "${amount}" exceeds the $0.001 Read Lite price`;
   }
   return null;
 }

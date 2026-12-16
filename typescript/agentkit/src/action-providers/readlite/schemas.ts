@@ -9,6 +9,20 @@ export const ReadUrlLiteSchema = z
       .string()
       .url("url must be a valid URL")
       .describe("The web page URL to fetch and convert to clean Markdown"),
+    format: z
+      .enum(["markdown", "text", "html"])
+      .optional()
+      .describe(
+        'Content format to return: "markdown" (default), "text" (plain text) or "html" (main-content HTML)',
+      ),
+    max_chars: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe(
+        "Truncate returned content to this many characters; the response carries truncated: true when applied",
+      ),
   })
   .strict();
 
@@ -25,9 +39,9 @@ export const ReadLiteConfigSchema = z
     maxPaymentUsdc: z
       .number()
       .positive()
-      .max(0.005)
+      .max(0.001)
       .optional()
-      .describe("Hard cap for a single read, in USDC. Cannot exceed the $0.005 endpoint price."),
+      .describe("Hard cap for a single read, in USDC. Cannot exceed the $0.001 endpoint price."),
   })
   .strict();
 

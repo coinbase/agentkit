@@ -1,5 +1,8 @@
 /**
  * Read Lite endpoint. A single x402-gated POST on Base.
+ * Re-verified live (unpaid) 2026-12-16: HTTP 402, accepts[0] = $0.001
+ * (1000 atomic USDC), network eip155:8453, USDC asset, known payTo,
+ * Bazaar serviceName "URL to Markdown". Accepts { url, format?, max_chars? }.
  */
 export const READ_LITE_URL = "https://x402-web-reader.vercel.app/api/read-lite";
 
@@ -11,10 +14,10 @@ export const READ_LITE_URL = "https://x402-web-reader.vercel.app/api/read-lite";
 export const READ_LITE_ORIGIN = "https://x402-web-reader.vercel.app";
 
 /**
- * Fixed price of one read: $0.005, in atomic USDC (6 decimals).
+ * Fixed price of one read: $0.001, in atomic USDC (6 decimals).
  */
-export const READ_LITE_PRICE_USDC = 0.005;
-export const READ_LITE_PRICE_ATOMIC = "5000";
+export const READ_LITE_PRICE_USDC = 0.001;
+export const READ_LITE_PRICE_ATOMIC = "1000";
 
 /**
  * The only payment recipient the endpoint may ask for.

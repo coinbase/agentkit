@@ -17,9 +17,10 @@ import { decodePaymentRequirements, truncatePageMarkdown, validateReadLitePaymen
 /**
  * ReadLiteActionProvider is the cheap page-reading tier for agent loops.
  *
- * One action, `read_url_lite`: pays $0.005 USDC on Base via x402 to the
+ * One action, `read_url_lite`: pays $0.001 USDC on Base via x402 to the
  * Read Lite endpoint, which fetches a web page and returns clean
- * Markdown only (url, title, excerpt, markdown, wordCount) — no search,
+ * Markdown only (url, title, excerpt, markdown, wordCount, plus format /
+ * content / truncated) — no search,
  * no synthesis, no extra providers. Built for high-volume loops that
  * read many pages and need the per-read cost near zero.
  *
@@ -27,7 +28,7 @@ import { decodePaymentRequirements, truncatePageMarkdown, validateReadLitePaymen
  * (the page URL being read is the caller's; the URL being paid is not).
  * Before signing anything, the provider reads the endpoint's 402, and
  * refuses to pay unless the ask is exactly the expected terms —
- * Base mainnet, at most $0.005, to the known Read Lite payTo.
+ * Base mainnet, at most $0.001, to the known Read Lite payTo.
  * A failed read (HTTP 502 from the endpoint) is never charged.
  */
 export class ReadLiteActionProvider extends ActionProvider<WalletProvider> {
@@ -38,7 +39,7 @@ export class ReadLiteActionProvider extends ActionProvider<WalletProvider> {
    * Constructs a new ReadLiteActionProvider.
    *
    * @param config - Optional endpoint URL / payment cap overrides.
-   * The payment cap can only be lowered below $0.005, never raised.
+   * The payment cap can only be lowered below $0.001, never raised.
    */
   constructor(config: ReadLiteConfig = {}) {
     super("readlite", []);
@@ -53,18 +54,20 @@ export class ReadLiteActionProvider extends ActionProvider<WalletProvider> {
   /**
    * Reads a web page as clean Markdown.
    *
-   * @param walletProvider - The wallet provider that pays the $0.005 x402 call.
-   * @param args - The page URL to read.
-   * @returns The page as stringified JSON: url, title, excerpt, markdown, wordCount.
+   * @param walletProvider - The wallet provider that pays the $0.001 x402 call.
+   * @param args - The page URL to read, plus optional format / max_chars.
+   * @returns The page as stringified JSON: url, title, excerpt, markdown, wordCount, format, content, truncated.
    */
   @CreateAction({
     name: "read_url_lite",
-    description: `Read a web page as clean Markdown. Costs $0.005 USDC on Base, paid via x402; no API key.
+    description: `Read a web page as clean Markdown. Costs $0.001 USDC on Base, paid via x402; no API key.
 
 Inputs:
 - url: The web page URL to fetch (https://...)
+- format (optional): "markdown" (default), "text", or "html" (main-content HTML)
+- max_chars (optional): truncate returned content to this many characters (truncated: true when applied)
 
-Returns the page as JSON: url, title, excerpt, markdown (the page body as clean Markdown), and wordCount (of the full page). Very long pages have their markdown truncated (markdownTruncated: true) — wordCount still reports the full size.
+Returns the page as JSON: url, title, excerpt, markdown (the page body as clean Markdown), wordCount, format, content (the body in the requested format), and truncated. Very long pages also have their markdown capped locally (markdownTruncated: true) — wordCount still reports the full size.
 
 Use this when you need the contents of a specific page — an article, a doc page, a listing — especially inside loops that read many pages. It returns Markdown only: no search, no summarisation. A failed read returns an error and is never charged.`,
     schema: ReadUrlLiteSchema,
@@ -81,7 +84,11 @@ Use this when you need the contents of a specific page — an article, a doc pag
         });
       }
 
-      const body = JSON.stringify({ url: args.url });
+      const body = JSON.stringify({
+        url: args.url,
+        ...(args.format ? { format: args.format } : {}),
+        ...(args.max_chars ? { max_chars: args.max_chars } : {}),
+      });
 
       // Pre-flight, unpaid: read the 402 and pin the payment terms
       // before any signer is involved.

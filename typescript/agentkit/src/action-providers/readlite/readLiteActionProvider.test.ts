@@ -42,7 +42,7 @@ const paymentRequiredHeader = (overrides: Record<string, string> = {}) =>
         {
           scheme: "exact",
           network: "eip155:8453",
-          amount: "5000",
+          amount: "1000",
           asset: USDC_ON_BASE,
           payTo: READ_LITE_PAY_TO,
           ...overrides,
@@ -112,13 +112,13 @@ describe("ReadLiteActionProvider", () => {
 
   describe("payment validation", () => {
     const good = [
-      { scheme: "exact", network: "eip155:8453", amount: "5000", payTo: READ_LITE_PAY_TO },
+      { scheme: "exact", network: "eip155:8453", amount: "1000", payTo: READ_LITE_PAY_TO },
     ];
-    it("accepts the expected $0.005 Base ask", () => {
+    it("accepts the expected $0.001 Base ask", () => {
       expect(validateReadLitePayment(good)).toBeNull();
     });
     it("rejects a higher price, a wrong network, and a wrong recipient", () => {
-      expect(validateReadLitePayment([{ ...good[0], amount: "6000" }])).toContain("exceeds");
+      expect(validateReadLitePayment([{ ...good[0], amount: "2000" }])).toContain("exceeds");
       expect(validateReadLitePayment([{ ...good[0], network: "eip155:1" }])).toContain("network");
       expect(
         validateReadLitePayment([
@@ -148,7 +148,26 @@ describe("ReadLiteActionProvider", () => {
       );
     });
 
-    it("refuses to pay when the 402 asks for more than $0.005", async () => {
+    it("passes format and max_chars through to the endpoint", async () => {
+      mockFetch.mockResolvedValueOnce(mock402(paymentRequiredHeader()));
+      mockFetchWithPayment.mockResolvedValueOnce(
+        mockPageResponse({ ...samplePage, format: "text", content: "Example Domain", truncated: true }),
+      );
+      const result = JSON.parse(
+        await provider.readUrlLite(walletProvider, { url: PAGE_URL, format: "text", max_chars: 500 }),
+      );
+      expect(result.success).toBe(true);
+      expect(result.page.format).toBe("text");
+      expect(mockFetchWithPayment).toHaveBeenCalledWith(
+        "https://x402-web-reader.vercel.app/api/read-lite",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ url: PAGE_URL, format: "text", max_chars: 500 }),
+        }),
+      );
+    });
+
+    it("refuses to pay when the 402 asks for more than $0.001", async () => {
       mockFetch.mockResolvedValueOnce(mock402(paymentRequiredHeader({ amount: "999999" })));
       const result = JSON.parse(await provider.readUrlLite(walletProvider, { url: PAGE_URL }));
       expect(result.success).toBe(false);
