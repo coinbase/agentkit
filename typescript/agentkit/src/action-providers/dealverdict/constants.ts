@@ -1,6 +1,6 @@
 /**
  * Deal Verdict endpoint. A single x402-gated POST on Base.
- * Verified live (unpaid) 2026-11-25: HTTP 402, accepts[0] = $0.01
+ * Re-verified live (unpaid) 2026-12-16 (first verified 2026-11-25): HTTP 402, accepts[0] = $0.01
  * (10000 atomic USDC), network eip155:8453, USDC asset, known payTo.
  */
 export const DEAL_VERDICT_URL = "https://x402-web-reader.vercel.app/api/deal-verdict";

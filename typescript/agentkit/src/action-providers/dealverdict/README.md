@@ -4,6 +4,8 @@ This directory contains the **DealVerdictActionProvider** implementation, which 
 
 It wraps the live [Deal Verdict](https://x402-web-reader.vercel.app/api/deal-verdict) endpoint — a single x402-gated POST ($0.01 USDC on Base, no API key) that returns a verdict card for a product + found price: `real_deal | fake_discount | overpriced | fair`, the lowest price found elsewhere, the typical price, and the cited sources behind every price (live web search across major retailers via Tavily; every price is extracted from a cited source, never invented).
 
+Live proof (2026-12-16): the endpoint is cataloged in the Coinbase Bazaar (serviceName "Deal Verdict"); price and request shape (`{ product, price, compareAtPrice?, url? }`) are unchanged at $0.01, re-verified by an unpaid POST returning the $0.01 (10000 atomic USDC) / `eip155:8453` / known-payTo 402 on 2026-12-16.
+
 ## Directory Structure
 
 ```
