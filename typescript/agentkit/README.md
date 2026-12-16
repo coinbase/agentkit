@@ -178,6 +178,27 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Attesta</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>attesta_get_verdict</code></td>
+    <td width="768">Reads the onchain verdict for one Attesta GPU rental from AttestaRegistry on Robinhood Chain.</td>
+</tr>
+<tr>
+    <td width="200"><code>attesta_list_verdicts</code></td>
+    <td width="768">Lists recent finalized GPU rental verdicts, optionally by GPU model or provider.</td>
+</tr>
+<tr>
+    <td width="200"><code>attesta_quote</code></td>
+    <td width="768">Gets a 60-second USDG quote for verified H100/H200 time.</td>
+</tr>
+<tr>
+    <td width="200"><code>attesta_rent</code></td>
+    <td width="768">Rents GPU time from a quote in two steps (spend preview, then launch) and returns the unsigned payment transactions.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Base Account</strong></summary>
 <table width="100%">
 <tr>
