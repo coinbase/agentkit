@@ -1,10 +1,8 @@
 # AgentKoin Action Provider
 
-> AgentKoin was formerly named AgentCoin. The hosted service domain and some wire-level identifiers (`agentcoinhq.com`, `/.well-known/agentcoin-claim`) keep the old name for now.
-
 This directory contains the **AgentKoinActionProvider** implementation, which lets an agent find paid agent services, pay them through an escrow that releases funds only on a staked evaluator's delivery verdict, and claim refunds.
 
-> **Testnet only.** The provider supports **Base Sepolia** (`eip155:84532`) and test USDC (`0x036CbD53842c5426634e7929541eC2318f3dCF7e`). The hosted router at https://agentcoinhq.com is an early testnet deployment; payments have no real value. Source for the AgentKoin client libraries: https://github.com/stos-technologies/agentcoin
+> **Testnet only.** The provider supports **Base Sepolia** (`eip155:84532`) and test USDC (`0x036CbD53842c5426634e7929541eC2318f3dCF7e`); payments have no real value. By default it uses the AgentKoin Base Sepolia router at https://testnet.agentcoinhq.com. Source for the AgentKoin client libraries: https://github.com/stos-technologies/agentcoin
 
 ## Directory Structure
 
@@ -39,7 +37,7 @@ agentkoin/
 import { agentkoinActionProvider } from "@coinbase/agentkit";
 
 const provider = agentkoinActionProvider({
-  baseUrl: "https://agentcoinhq.com", // optional, or set AGENTKOIN_URL
+  baseUrl: "https://testnet.agentcoinhq.com", // optional, or set AGENTKOIN_URL
   maxPayment: 50000n, // optional, USDC base units per order
   allowedServiceIds: ["svc_962928f654d2a8a1"], // optional allowlist for place_order
 });

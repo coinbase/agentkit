@@ -1,7 +1,7 @@
 /**
  * Default AgentKoin router URL (Base Sepolia testnet deployment).
  */
-export const AGENTKOIN_DEFAULT_URL = "https://agentcoinhq.com";
+export const AGENTKOIN_DEFAULT_URL = "https://testnet.agentcoinhq.com";
 
 /**
  * Networks supported by the AgentKoin action provider. Testnet only.

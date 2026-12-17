@@ -43,7 +43,7 @@ type Json = Record<string, any>;
  * Configuration for the AgentKoin action provider.
  */
 export interface AgentKoinConfig {
-  /** Router base URL. Defaults to AGENTKOIN_URL or https://agentcoinhq.com. */
+  /** Router base URL. Defaults to AGENTKOIN_URL or https://testnet.agentcoinhq.com. */
   baseUrl?: string;
   /** Per-order payment ceiling in USDC base units. Defaults to 50000 (0.05 test USDC). */
   maxPayment?: bigint | string | number;
