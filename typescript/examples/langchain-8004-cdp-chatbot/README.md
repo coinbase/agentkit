@@ -68,6 +68,15 @@ pnpm start
 
 Select "1. chat mode" and start managing your agent's onchain identity and reputation.
 
+## Pre-payment agent verification
+
+Before paying, hiring, or delegating to another ERC-8004 agent on Base, you can check its live Valid8 health:
+
+```bash
+npx valid8-check <agentId>
+```
+
+Remote MCP: https://quicksilveralgo.com/mcp (`check_before_paying`). Details: https://quicksilveralgo.com/valid8
 ## License
 
 [Apache-2.0](../../../LICENSE.md)
