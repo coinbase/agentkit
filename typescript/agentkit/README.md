@@ -717,6 +717,43 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Weather Markets</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>get_todays_temperature_markets</code></td>
+    <td width="768">Lists today's Polymarket highest-temperature markets with settlement facts from each market's station: observed max so far, brackets already ruled out and hours left.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_temperature_market_settlement</code></td>
+    <td width="768">Gets one market's full settlement status: station rules, resolution source, observed max and every bracket with its price and status.</td>
+</tr>
+<tr>
+    <td width="200"><code>list_temperature_market_cities</code></td>
+    <td width="768">Lists every city with an active Polymarket highest-temperature market, with its settlement station, unit and timezone.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_temperature_settlement_alerts</code></td>
+    <td width="768">Gets settlement alerts since a time: brackets newly ruled out, maxes near a rounding boundary, stale stations and markets in their last hour.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_temperature_settlement_history</code></td>
+    <td width="768">Gets resolved markets with the winning bracket and the station's observed max, and whether they agree.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_weather_forecast</code></td>
+    <td width="768">Gets a free two-day weather forecast for any city or coordinates.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_temperature_market_brief</code></td>
+    <td width="768">Paid ($0.03 USDC on Base via x402): forecast at the settlement station combined with the market's brackets and observations.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_temperature_market_signal</code></td>
+    <td width="768">Paid ($0.02 USDC on Base via x402): experimental model probability per bracket next to the market's implied probability.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>WETH</strong></summary>
 <table width="100%">
 <tr>
