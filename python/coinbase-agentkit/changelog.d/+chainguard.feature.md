@@ -1,0 +1,1 @@
+Added `ChainGuardActionProvider` (`chainguard_action_provider`) for pre-signing EVM transaction simulation, ERC-20 honeypot/proxy audits, crypto volatility quantiles, and deterministic compute via Base USDC x402.
