@@ -22,10 +22,12 @@ ERC-20 token transfers require explicit human approval before execution. When th
 | Decision | Behavior |
 |----------|----------|
 | **Approve** | The transfer executes as-is. |
-| **Edit** | The user can modify tool arguments (e.g. amount, recipient) before execution. |
+| **Edit** | Press Enter to keep a value or type a replacement. Review the network, sending account, original and final arguments, and changed fields. Only `yes` or `y` confirms, even when all values stayed the same. Any other answer rejects the transfer. |
 | **Reject** | The transfer is cancelled with an optional reason. |
 
 This uses the built-in [`humanInTheLoopMiddleware`](https://docs.langchain.com/oss/javascript/langchain/middleware/built-in#human-in-the-loop) and requires a checkpointer (`MemorySaver`) to persist state across interruptions.
+
+Run `node --import tsx --test reviewTransferEdit.test.ts` in this directory to try the edit flow with a fake model and mock wallet. No API credentials are needed.
 
 ## Ask the chatbot to try the guardrails!
 
