@@ -1,5 +1,6 @@
 import {
   AgentKit,
+  type WalletProvider,
   CdpEvmWalletProvider,
   CdpSolanaWalletProvider,
   walletActionProvider,
@@ -13,6 +14,7 @@ import { createAgent, createMiddleware, humanInTheLoopMiddleware } from "langcha
 import { ChatOpenAI } from "@langchain/openai";
 import * as dotenv from "dotenv";
 import * as readline from "readline";
+import { reviewTransferEdit } from "./reviewTransferEdit";
 
 dotenv.config();
 
@@ -122,7 +124,7 @@ const promptInjectionMiddleware = createMiddleware({
 /**
  * Initialize the agent with CDP Agentkit
  *
- * @returns Agent executor and config
+ * @returns Agent executor, config and wallet provider
  */
 async function initializeAgent() {
   try {
@@ -195,7 +197,7 @@ async function initializeAgent() {
         `,
     });
 
-    return { agent, config: agentConfig };
+    return { agent, config: agentConfig, walletProvider };
   } catch (error) {
     console.error("Failed to initialize agent:", error);
     throw error; // Re-throw to be handled by caller
@@ -252,9 +254,10 @@ async function runAutonomousMode(agent: any, config: any, interval = 10) {
  *
  * @param agent - The agent executor
  * @param config - Agent configuration
+ * @param walletProvider - Wallet used to execute the transfer
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function runChatMode(agent: any, config: any) {
+async function runChatMode(agent: any, config: any, walletProvider: WalletProvider) {
   console.log("Starting chat mode... Type 'exit' to end.");
 
   const rl = readline.createInterface({
@@ -337,42 +340,8 @@ async function runChatMode(agent: any, config: any) {
             new Command({ resume: { decisions: [{ type: "approve" }] } }),
           );
         } else if (trimmed === "edit" || trimmed === "e") {
-          const args: Record<string, unknown> = { ...(req?.args || {}) };
-          console.log("\nEdit arguments (press Enter to keep current value):");
-          for (const key of Object.keys(args)) {
-            const current = JSON.stringify(args[key]);
-            const newVal = await question(`  ${key} [${current}]: `);
-            if (newVal.trim() !== "") {
-              if (typeof args[key] === "string") {
-                args[key] = newVal;
-              } else {
-                try {
-                  args[key] = JSON.parse(newVal);
-                } catch {
-                  args[key] = newVal;
-                }
-              }
-            }
-          }
-          console.log("\nUpdated arguments:");
-          for (const [key, value] of Object.entries(args)) {
-            console.log(`  ${key}: ${JSON.stringify(value)}`);
-          }
-          interrupt = await streamAgent(
-            new Command({
-              resume: {
-                decisions: [
-                  {
-                    type: "edit",
-                    editedAction: {
-                      name: req?.name,
-                      args,
-                    },
-                  },
-                ],
-              },
-            }),
-          );
+          const review = await reviewTransferEdit(req, walletProvider, question);
+          interrupt = await streamAgent(new Command({ resume: { decisions: [review] } }));
         } else {
           const reason = await question("Reason for rejection (optional): ");
           interrupt = await streamAgent(
@@ -437,11 +406,11 @@ async function chooseMode(): Promise<"chat" | "auto"> {
  */
 async function main() {
   try {
-    const { agent, config } = await initializeAgent();
+    const { agent, config, walletProvider } = await initializeAgent();
     const mode = await chooseMode();
 
     if (mode === "chat") {
-      await runChatMode(agent, config);
+      await runChatMode(agent, config, walletProvider);
     } else {
       await runAutonomousMode(agent, config);
     }
