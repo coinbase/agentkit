@@ -178,6 +178,23 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>AGIChainAI</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>check_token_safety</code></td>
+    <td width="768">Checks a Base token before buying it (honeypot, sell tax, liquidity pull risk, known rug templates) and returns SAFE, CAUTION, DANGER or UNVERIFIED.</td>
+</tr>
+<tr>
+    <td width="200"><code>check_counterparty</code></td>
+    <td width="768">Checks another agent or x402 service before paying it, from its Base settlement history, availability and sanctions/scam lists.</td>
+</tr>
+<tr>
+    <td width="200"><code>guarded_swap</code></td>
+    <td width="768">Buys or sells a Base token only after it passes the token check, with router allowlisting and exact-amount approvals.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Base Account</strong></summary>
 <table width="100%">
 <tr>
