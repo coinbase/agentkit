@@ -687,6 +687,39 @@ describe("PriorsActionProvider", () => {
       );
     });
 
+    it("sends a payment kept for a purchase again only within the maxPrice of the call that sends it", async () => {
+      // the first paid request is lost before it reaches the seller (the connection refused): the payment stays kept
+      const seller = ask402("1000000");
+      let lost: string | null = null;
+      const p = priorsActionProvider(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const header = new Request(input, init).headers.get("payment-signature");
+        if (header && lost === null) {
+          lost = header;
+          throw new TypeError("fetch failed (connect ECONNREFUSED)");
+        }
+        return seller(input, init);
+      });
+      const w = wallet({ balanceOf: 5000000n });
+      const first = await p.payX402WithCredit(w, { url: URL_, agentId: 437, maxPrice: "1.00" });
+      expect(first).toMatch(/\(the connection was lost\)/);
+      expect(paid).toHaveLength(0); // it never reached the seller
+      const low = await p.payX402WithCredit(w, { url: URL_, agentId: 437, maxPrice: "0.10" });
+      expect(low).toMatch(
+        /^Error: the payment of 1 USDG to 0x86727111a44084cc7a7c1c5d8ac4b0eca4d7db66 signed earlier for this purchase was not sent: it is above this call's maxPrice 0\.10\./,
+      );
+      expect(low).toMatch(
+        /stays kept until .*a call for this purchase within its maxPrice sends that same payment, never a new one\. Nothing was paid\./s,
+      );
+      expect(paid).toHaveLength(0); // nothing reached the seller
+      const same = await p.payX402WithCredit(w, { url: URL_, agentId: 437, maxPrice: "1.00" });
+      expect(same).toMatch(
+        /No new payment was signed: the payment of 1 USDG .* was sent again\. \nPaid 1 USDG/s,
+      );
+      expect(paid).toHaveLength(1);
+      expect(paid[0].header).toBe(lost); // the payment signed first, sent once
+      expect(probes).toBe(1); // neither later call probed or signed anything
+    });
+
     it("keys a JSON body by its value: the same body spelt again is the same purchase", async () => {
       const p = priorsActionProvider(ask402("20000"));
       const w = wallet({ balanceOf: 1000000n });

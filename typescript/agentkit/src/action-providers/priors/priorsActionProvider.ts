@@ -747,6 +747,17 @@ Inputs:
           if (v.validBefore + SKEW_SECONDS <= now) unsettled.delete(k);
         const out = unsettled.get(purchase);
         if (out) {
+          // held first to this call's maxPrice, as the payment it would sign is: one signed and kept, then never sent
+          // (its request lost before it reached the seller), reaches the seller through the call that sends it. Above
+          // it nothing is sent, and it stays kept until it expires.
+          if (out.price > maxPrice) {
+            const until = new Date((out.validBefore + SKEW_SECONDS) * 1000)
+              .toISOString()
+              .replace(/\.\d{3}Z$/, "Z");
+            return guarded(
+              `Error: the payment of ${usdg(out.price)} USDG to ${out.payTo} signed earlier for this purchase was not sent: it is above this call's maxPrice ${args.maxPrice}. It stays kept until ${until}: a call for this purchase within its maxPrice sends that same payment, never a new one. Nothing was paid.`,
+            );
+          }
           const r = await resend(args.url, out.paymentHeaders, {
             ...RESEND,
             init: init(),
