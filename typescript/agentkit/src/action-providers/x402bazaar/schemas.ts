@@ -9,11 +9,26 @@ export const TokenVerdictSchema = z
       .string()
       .regex(
         /^(0x[a-fA-F0-9]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$/,
-        "Must be a Base/Arbitrum ERC-20 address (0x + 40 hex) or a Solana base58 mint.",
+        "Must be an EVM ERC-20 address (0x + 40 hex) or a Solana base58 mint.",
       )
-      .describe("The token to screen: a Base/Arbitrum 0x… address or a Solana base58 mint."),
+      .describe("The token to screen: an EVM 0x… address (see chain) or a Solana base58 mint."),
     chain: z
-      .enum(["base", "arbitrum", "solana"])
+      .enum([
+        "base",
+        "arbitrum",
+        "ethereum",
+        "optimism",
+        "bsc",
+        "polygon",
+        "avalanche",
+        "linea",
+        "unichain",
+        "sonic",
+        "scroll",
+        "berachain",
+        "worldchain",
+        "solana",
+      ])
       .optional()
       .describe("Which chain the token is on. Default base; a base58 token implies solana."),
     amountUsd: z

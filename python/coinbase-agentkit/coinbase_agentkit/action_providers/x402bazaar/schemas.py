@@ -11,9 +11,27 @@ class TokenVerdictSchema(BaseModel):
     address: str = Field(
         ...,
         pattern=r"^(0x[a-fA-F0-9]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$",
-        description="The token to screen: a Base/Arbitrum 0x… address or a Solana base58 mint.",
+        description="The token to screen: an EVM 0x… address (set chain) or a Solana base58 mint.",
     )
-    chain: Literal["base", "arbitrum", "solana"] | None = Field(
+    chain: (
+        Literal[
+            "base",
+            "arbitrum",
+            "ethereum",
+            "optimism",
+            "bsc",
+            "polygon",
+            "avalanche",
+            "linea",
+            "unichain",
+            "sonic",
+            "scroll",
+            "berachain",
+            "worldchain",
+            "solana",
+        ]
+        | None
+    ) = Field(
         default=None,
         description="Which chain the token is on. Default base; a base58 token implies solana.",
     )

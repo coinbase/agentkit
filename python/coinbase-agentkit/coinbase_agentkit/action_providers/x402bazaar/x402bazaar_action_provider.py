@@ -41,7 +41,7 @@ class X402BazaarActionProvider(ActionProvider[WalletProvider]):
 
     @create_action(
         name="token_verdict_check",
-        description="""Pre-trade safety check for a Base, Arbitrum or Solana token before buying or approving it.
+        description="""Pre-trade safety check for a Base, Arbitrum, Ethereum, Optimism, BNB Chain, Polygon, Avalanche, Linea, Unichain, Sonic, Scroll, Berachain, World Chain or Solana token before buying or approving it.
 
 Returns a SAFE / CAUTION / AVOID / UNKNOWN verdict with a confidence score, a one-line headline,
 the reasons behind the verdict, and a recommended maximum position size in USD. Covers honeypot
@@ -49,8 +49,8 @@ behavior, sell-tax, mint/freeze/owner powers, LP-lock, holder concentration, and
 freeze/seize controls.
 
 Inputs:
-- address: The token to screen — a Base/Arbitrum 0x… address or a Solana base58 mint.
-- chain: (optional) 'base' (default), 'arbitrum', or 'solana'. A base58 token implies solana.
+- address: The token to screen — an EVM 0x… address (set chain) or a Solana base58 mint.
+- chain: (optional) 'base' (default), 'arbitrum', 'ethereum', 'optimism', 'bsc', 'polygon', 'avalanche', 'linea', 'unichain', 'sonic', 'scroll', 'berachain', 'worldchain' or 'solana'. A base58 token implies solana.
 - amount_usd: (optional) Intended trade size in USD; tunes the recommended max safe size.
 
 Use this before any action that buys, swaps into, or approves an unfamiliar token.

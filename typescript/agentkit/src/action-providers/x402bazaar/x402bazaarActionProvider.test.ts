@@ -125,6 +125,19 @@ describe("X402BazaarActionProvider", () => {
       expect(url).toContain(`address=${MOCK_TOKEN}`);
     });
 
+    it.each([
+      ["ethereum", "eth-token-verdict"],
+      ["bsc", "bsc-token-verdict"],
+      ["berachain", "bera-token-verdict"],
+      ["worldchain", "world-token-verdict"],
+    ] as const)("routes a %s token to %s", async (chain, endpoint) => {
+      const fetchMock = okFetch();
+      await provider.tokenVerdictCheck({} as never, { address: MOCK_TOKEN, chain });
+      const url = fetchMock.mock.calls[0][0] as string;
+      expect(url).toContain(`/${endpoint}?`);
+      expect(url).toContain(`address=${MOCK_TOKEN}`);
+    });
+
     it("routes a Solana mint to sol-token-verdict with mint=", async () => {
       const fetchMock = okFetch();
       const mint = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
@@ -166,9 +179,9 @@ describe("X402BazaarActionProvider", () => {
     });
 
     it("does not support non-EVM networks", () => {
-      expect(
-        provider.supportsNetwork({ protocolFamily: "svm", networkId: "solana-mainnet" }),
-      ).toBe(false);
+      expect(provider.supportsNetwork({ protocolFamily: "svm", networkId: "solana-mainnet" })).toBe(
+        false,
+      );
     });
   });
 });
