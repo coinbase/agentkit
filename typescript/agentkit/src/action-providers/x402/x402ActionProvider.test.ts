@@ -1,4 +1,5 @@
 import { X402ActionProvider } from "./x402ActionProvider";
+import type { X402Config } from "./schemas";
 import { EvmWalletProvider } from "../../wallet-providers";
 import { Network } from "../../network";
 import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
@@ -25,6 +26,7 @@ const mockX402Client = {
   setSpendControls: jest.fn(),
   registerPolicy: jest.fn(),
   onAfterPaymentCreation: jest.fn(),
+  onBeforePaymentCreation: jest.fn(),
 };
 
 // Mock utils functions
@@ -817,6 +819,74 @@ describe("X402ActionProvider", () => {
 
       const parsedResult = JSON.parse(result);
       expect(parsedResult.error).toBe(true);
+    });
+  });
+
+  describe("beforePayment", () => {
+    const requirement = {
+      scheme: "exact",
+      network: "eip155:84532",
+      asset: "0x456",
+      amount: "10000",
+      payTo: MOCK_PAY_TO,
+      maxTimeoutSeconds: 60,
+      extra: {},
+    };
+    const context = {
+      paymentRequired: {
+        x402Version: 2,
+        resource: { url: "https://www.x402.org/protected" },
+        accepts: [requirement],
+      },
+      selectedRequirements: requirement,
+    };
+    type Hook = (ctx: typeof context) => Promise<{ abort: true; reason: string } | undefined>;
+
+    const hookFor = async (
+      beforePayment?: X402Config["beforePayment"],
+    ): Promise<Hook | undefined> => {
+      mockX402Client.onBeforePaymentCreation.mockClear();
+      const p = new X402ActionProvider({ beforePayment });
+      await (
+        p as unknown as { createX402Client: (w: unknown) => Promise<unknown> }
+      ).createX402Client(makeMockWalletProvider("base-sepolia"));
+      return mockX402Client.onBeforePaymentCreation.mock.calls[0]?.[0] as Hook | undefined;
+    };
+
+    it("registers no hook without a callback", async () => {
+      expect(await hookFor(undefined)).toBeUndefined();
+    });
+
+    it("passes the selected requirements and lets the payment proceed", async () => {
+      const beforePayment = jest.fn().mockResolvedValue(undefined);
+      const hook = await hookFor(beforePayment);
+
+      await expect(hook!(context)).resolves.toBeUndefined();
+      expect(beforePayment).toHaveBeenCalledWith({
+        requirements: {
+          scheme: "exact",
+          network: "eip155:84532",
+          asset: "0x456",
+          amount: "10000",
+          payTo: MOCK_PAY_TO,
+        },
+        resourceUrl: "https://www.x402.org/protected",
+      });
+    });
+
+    it("aborts with the callback's reason", async () => {
+      const hook = await hookFor(async () => ({ abort: true, reason: "unexpected payee" }));
+      await expect(hook!(context)).resolves.toEqual({ abort: true, reason: "unexpected payee" });
+    });
+
+    it("fails closed when the callback throws", async () => {
+      const hook = await hookFor(async () => {
+        throw new Error("lookup failed");
+      });
+      await expect(hook!(context)).resolves.toEqual({
+        abort: true,
+        reason: "beforePayment check failed: lookup failed",
+      });
     });
   });
 

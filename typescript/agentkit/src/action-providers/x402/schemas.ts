@@ -32,7 +32,39 @@ export interface X402Config {
    * Default: 1.0 (or X402_MAX_PAYMENT_USDC env var)
    */
   maxPaymentUsdc?: number;
+
+  /**
+   * Optional check run on the selected payment requirements before the payment is created,
+   * for example to confirm the payTo address. Return `{ abort: true, reason }` to stop the
+   * payment before anything is signed; return nothing to let it proceed. A callback that
+   * throws stops the payment too (fails closed). Wired to the x402 client's
+   * onBeforePaymentCreation hook. Default: none.
+   */
+  beforePayment?: (
+    context: X402BeforePaymentContext,
+  ) => X402BeforePaymentResult | Promise<X402BeforePaymentResult>;
 }
+
+/**
+ * What a beforePayment callback receives.
+ */
+export interface X402BeforePaymentContext {
+  /** The payment requirements the client selected and is about to sign. */
+  requirements: {
+    scheme: string;
+    network: string;
+    asset: string;
+    amount: string;
+    payTo: string;
+  };
+  /** The resource URL from the server's payment request, when it declares one. */
+  resourceUrl?: string;
+}
+
+/**
+ * What a beforePayment callback returns: nothing to proceed, or an abort with a reason.
+ */
+export type X402BeforePaymentResult = void | { abort: true; reason: string };
 
 /**
  * Schema for registering a service URL for x402 requests.

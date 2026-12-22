@@ -43,6 +43,7 @@ interface ResolvedX402Config {
   allowDynamicServiceRegistration: boolean;
   registeredFacilitators: Record<string, string>;
   maxPaymentUsdc: number;
+  beforePayment?: X402Config["beforePayment"];
 }
 
 /**
@@ -68,6 +69,7 @@ export class X402ActionProvider extends ActionProvider<WalletProvider> {
       registeredFacilitators: config.registeredFacilitators ?? {},
       maxPaymentUsdc:
         config.maxPaymentUsdc ?? parseFloat(process.env.X402_MAX_PAYMENT_USDC ?? "1.0"),
+      beforePayment: config.beforePayment,
     };
     this.registeredServices = new Set(this.config.registeredServices);
   }
@@ -977,6 +979,41 @@ These are the only services that can be called using make_http_request or make_h
     // Enforced by x402 against the requirements the server returns (the ones actually signed).
     // By default this also restricts payments to recognized default assets (e.g. USDC).
     client.setSpendControls({ maxAmountPerPayment: maxPaymentUsdc });
+
+    const { beforePayment } = this.config;
+    if (beforePayment) {
+      client.onBeforePaymentCreation(async ({ paymentRequired, selectedRequirements }) => {
+        const requirement = selectedRequirements as typeof selectedRequirements & {
+          amount?: string;
+          maxAmountRequired?: string;
+          resource?: string;
+        };
+        const declared = paymentRequired as typeof paymentRequired & {
+          resource?: { url?: string };
+        };
+        try {
+          const result = await beforePayment({
+            requirements: {
+              scheme: requirement.scheme,
+              network: requirement.network,
+              asset: requirement.asset,
+              amount: String(requirement.amount ?? requirement.maxAmountRequired ?? ""),
+              payTo: requirement.payTo,
+            },
+            resourceUrl: declared.resource?.url ?? requirement.resource,
+          });
+          if (result && result.abort) {
+            return { abort: true, reason: result.reason };
+          }
+        } catch (error) {
+          return {
+            abort: true,
+            reason: `beforePayment check failed: ${error instanceof Error ? error.message : String(error)}`,
+          };
+        }
+        return undefined;
+      });
+    }
 
     const walletNetworks = getX402Networks(walletProvider.getNetwork());
     client.registerPolicy((x402Version, paymentRequirements) =>

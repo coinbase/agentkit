@@ -39,7 +39,15 @@ const config: X402Config = {
   
   // Maximum payment per request in USDC
   // Default: 1.0 (or X402_MAX_PAYMENT_USDC env var)
-  maxPaymentUsdc: 0.5
+  maxPaymentUsdc: 0.5,
+
+  // Optional: check the selected requirements before the payment is created.
+  // Return { abort: true, reason } to stop it before anything is signed.
+  beforePayment: async ({ requirements, resourceUrl }) => {
+    if (!myPayees.has(requirements.payTo)) {
+      return { abort: true, reason: `unexpected payee ${requirements.payTo} for ${resourceUrl}` };
+    }
+  }
 };
 
 const provider = x402ActionProvider(config);
@@ -48,6 +56,7 @@ const provider = x402ActionProvider(config);
 - **Service Whitelisting**: Only registered service URLs can be called
 - **USDC-Only Payments**: All payments are restricted to USDC assets only
 - **Payment Limits**: Enforces maximum payment amount per request (default: 1.0 USDC)
+- **Pre-payment check (optional)**: `beforePayment` sees the exact requirements about to be signed (payTo, amount, asset, network) and can stop the payment; a callback that throws stops it too
 - **Dynamic Registration Control**: Optional runtime service registration via agent
 
 ## Actions
