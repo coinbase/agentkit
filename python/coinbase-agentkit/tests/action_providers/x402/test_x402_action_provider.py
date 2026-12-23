@@ -1,6 +1,7 @@
 """Tests for the x402 action provider."""
 
 import json
+import sys
 from unittest.mock import Mock
 
 import pytest
@@ -413,3 +414,144 @@ def test_client_signs_within_cap(signing_wallet):
     payload = client.create_payment_payload(_payment_required("10000"))
 
     assert payload.accepted.amount == "10000"
+
+
+def test_retry_client_selects_only_matching_offer_in_both_orders(signing_wallet):
+    """When a server returns multiple offers, only the selected option is signed in either order."""
+    provider = x402_action_provider(X402Config(max_payment_usdc=1.0))
+    selected_opt = _selected_payment_option("10000")
+
+    matching = PaymentRequirements(
+        scheme="exact",
+        network="eip155:84532",
+        asset=MOCK_PAYMENT_REQUIREMENTS["asset"],
+        amount="10000",
+        pay_to=MOCK_PAYMENT_REQUIREMENTS["payTo"],
+        max_timeout_seconds=300,
+        extra={"name": "USDC", "version": "2"},
+    )
+    higher = PaymentRequirements(
+        scheme="exact",
+        network="eip155:84532",
+        asset=MOCK_PAYMENT_REQUIREMENTS["asset"],
+        amount="500000",
+        pay_to=MOCK_PAYMENT_REQUIREMENTS["payTo"],
+        max_timeout_seconds=300,
+        extra={"name": "USDC", "version": "2"},
+    )
+
+    for accepts in ([higher, matching], [matching, higher]):
+        client = provider._create_x402_client(signing_wallet, selected_opt)
+        payload = client.create_payment_payload(PaymentRequired(x402_version=2, accepts=accepts))
+        assert payload.accepted.amount == "10000"
+        assert payload.payload["authorization"]["value"] == "10000"
+
+
+def test_retry_with_x402_derives_payment_used_from_created_authorization(
+    signing_wallet, monkeypatch
+):
+    """details.paymentUsed must come from the signed authorization and fail on mismatch."""
+    provider = x402_action_provider(
+        X402Config(registered_services=["https://www.x402.org"], max_payment_usdc=1.0)
+    )
+    selected_opt = _selected_payment_option("10000")
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self):
+            self.headers = {"content-type": "application/json"}
+
+        def json(self):
+            return {"ok": True}
+
+    def fake_x402_requests(client):
+        class FakeSession:
+            def request(self, **kwargs):
+                client.create_payment_payload(_payment_required("10000"))
+                return FakeResponse()
+
+        return FakeSession()
+
+    x402_mod = sys.modules["coinbase_agentkit.action_providers.x402.x402_action_provider"]
+    monkeypatch.setattr(x402_mod, "x402_requests", fake_x402_requests)
+
+    result = json.loads(
+        provider.retry_with_x402(
+            signing_wallet,
+            {
+                "url": "https://www.x402.org/protected",
+                "method": "GET",
+                "selected_payment_option": selected_opt,
+            },
+        )
+    )
+    assert result["status"] == "success"
+    assert result["details"]["paymentUsed"] == {
+        "network": "eip155:84532",
+        "asset": MOCK_PAYMENT_REQUIREMENTS["asset"],
+        "amount": "10000",
+    }
+
+
+def test_retry_with_x402_fails_when_created_authorization_mismatches(signing_wallet, monkeypatch):
+    """If the created authorization disagrees with selected_payment_option, retry_with_x402 fails."""
+    provider = x402_action_provider(
+        X402Config(registered_services=["https://www.x402.org"], max_payment_usdc=1.0)
+    )
+    selected_opt = _selected_payment_option("10000")
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self):
+            self.headers = {"content-type": "application/json"}
+
+        def json(self):
+            return {"ok": True}
+
+    def fake_x402_requests(client):
+        class FakeSession:
+            def request(self, **kwargs):
+                mismatched_req = _payment_required("500000")
+                fake_ctx = type(
+                    "Ctx",
+                    (),
+                    {
+                        "payment_required": mismatched_req,
+                        "selected_requirements": mismatched_req.accepts[0],
+                        "payment_payload": type(
+                            "Payload",
+                            (),
+                            {
+                                "payload": {
+                                    "authorization": {
+                                        "value": "500000",
+                                        "to": MOCK_PAYMENT_REQUIREMENTS["payTo"],
+                                    }
+                                }
+                            },
+                        )(),
+                    },
+                )()
+                for hook in client._after_payment_creation_hooks:
+                    hook(fake_ctx)
+                return FakeResponse()
+
+        return FakeSession()
+
+    x402_mod = sys.modules["coinbase_agentkit.action_providers.x402.x402_action_provider"]
+    monkeypatch.setattr(x402_mod, "x402_requests", fake_x402_requests)
+
+    result = json.loads(
+        provider.retry_with_x402(
+            signing_wallet,
+            {
+                "url": "https://www.x402.org/protected",
+                "method": "GET",
+                "selected_payment_option": selected_opt,
+            },
+        )
+    )
+    assert result["error"] is True
+    assert result["message"] == "Payment authorization mismatch"
