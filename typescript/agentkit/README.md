@@ -634,6 +634,27 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Trinity Cosmic Oracle</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>get_trinity_oracle_info</code></td>
+    <td width="768">Reads the current price and whether the oracle is accepting new randomness requests on Base or Arbitrum One.</td>
+</tr>
+<tr>
+    <td width="200"><code>request_trinity_randomness</code></td>
+    <td width="768">Pays about 2.50 USD in ETH for one verifiable random number locked to a future drand round and returns its request ID.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_trinity_randomness_result</code></td>
+    <td width="768">Reads a randomness request and returns the random value once it is final.</td>
+</tr>
+<tr>
+    <td width="200"><code>claim_trinity_refund</code></td>
+    <td width="768">Returns the fee for a request that was not delivered before its deadline.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>TrueMarkets</strong></summary>
 <table width="100%">
 <tr>
