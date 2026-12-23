@@ -1,5 +1,6 @@
 """Tests for the x402 action provider."""
 
+import base64
 import json
 import sys
 from unittest.mock import Mock
@@ -555,3 +556,66 @@ def test_retry_with_x402_fails_when_created_authorization_mismatches(signing_wal
     )
     assert result["error"] is True
     assert result["message"] == "Payment authorization mismatch"
+
+
+@pytest.mark.parametrize("direct", [False, True])
+@pytest.mark.parametrize(
+    ("status", "proof", "pays", "message"),
+    [
+        (201, {"success": True}, True, None),
+        (500, {"success": True}, True, "Request failed with status 500. Payment was settled."),
+        (402, {"success": False}, True, "Request failed with status 402. Payment was not settled."),
+        (
+            500,
+            None,
+            True,
+            "Request failed with status 500. A payment was sent, but the server did not report whether it was settled. Check before paying again.",
+        ),
+        (404, None, False, "Request failed with status 404. No payment was sent."),
+    ],
+)
+def test_reports_settlement_from_payment_response_header(
+    signing_wallet, monkeypatch, direct, status, proof, pays, message
+):
+    """Settlement comes from the payment response header, not from the HTTP status."""
+    provider = x402_action_provider(
+        X402Config(registered_services=["https://www.x402.org"], max_payment_usdc=1.0)
+    )
+
+    class FakeResponse:
+        status_code = status
+
+        def __init__(self):
+            self.headers = {"content-type": "application/json"}
+            if proof is not None:
+                self.headers["payment-response"] = base64.b64encode(
+                    json.dumps(proof).encode()
+                ).decode()
+
+        def json(self):
+            return {"order": 7}
+
+    def fake_x402_requests(client):
+        class FakeSession:
+            def request(self, **kwargs):
+                if pays:
+                    client.create_payment_payload(_payment_required("10000"))
+                return FakeResponse()
+
+        return FakeSession()
+
+    x402_mod = sys.modules["coinbase_agentkit.action_providers.x402.x402_action_provider"]
+    monkeypatch.setattr(x402_mod, "x402_requests", fake_x402_requests)
+
+    args = {"url": "https://www.x402.org/orders", "method": "POST"}
+    if direct:
+        result = json.loads(provider.make_http_request_with_x402(signing_wallet, args))
+        assert result["success"] is (message is None)
+        assert result["paymentProof"] == proof
+    else:
+        args["selected_payment_option"] = _selected_payment_option("10000")
+        result = json.loads(provider.retry_with_x402(signing_wallet, args))
+        assert result["status"] == ("success" if message is None else "error")
+        assert result["details"]["paymentProof"] == proof
+    if message is not None:
+        assert result["message"] == message
