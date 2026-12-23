@@ -550,18 +550,18 @@ DO NOT use this action directly without first trying make_http_request!""",
                     # If parsing fails, include raw header
                     payment_proof = {"raw": payment_response_header}
 
-            # Check if the response was successful
-            # Payment is only settled on 200 status
-            if response.status_code != 200:
+            if not 200 <= response.status_code < 300:
+                settlement = self._describe_settlement(created_payment is not None, payment_proof)
                 return json.dumps(
                     {
                         "status": "error",
-                        "message": f"Request failed with status {response.status_code}. Payment was not settled.",
+                        "message": f"Request failed with status {response.status_code}. {settlement}",
                         "httpStatus": response.status_code,
                         "data": data,
                         "details": {
                             "url": final_url,
                             "method": method,
+                            "paymentProof": payment_proof,
                         },
                     },
                     indent=2,
@@ -674,6 +674,13 @@ Unless specifically instructed otherwise, prefer the two-step approach with make
 
             # Create x402 client with appropriate signer
             client = self._create_x402_client(wallet_provider)
+            payment_created = False
+
+            def record_payment_created(_context: Any) -> None:
+                nonlocal payment_created
+                payment_created = True
+
+            client.on_after_payment_creation(record_payment_created)
 
             # Build URL with query params and determine if body is allowed
             final_url = build_url_with_params(url, args.get("query_params"))
@@ -710,17 +717,17 @@ Unless specifically instructed otherwise, prefer the two-step approach with make
                     # If parsing fails, include raw header
                     payment_proof = {"raw": payment_response_header}
 
-            # Check if the response was successful
-            # Payment is only settled on 200 status
-            if response.status_code != 200:
+            if not 200 <= response.status_code < 300:
+                settlement = self._describe_settlement(payment_created, payment_proof)
                 return json.dumps(
                     {
                         "success": False,
-                        "message": f"Request failed with status {response.status_code}. Payment was not settled.",
+                        "message": f"Request failed with status {response.status_code}. {settlement}",
                         "url": final_url,
                         "method": method,
                         "status": response.status_code,
                         "data": data,
+                        "paymentProof": payment_proof,
                     },
                     indent=2,
                 )
@@ -935,6 +942,30 @@ These are the only services that can be called using make_http_request or make_h
             and re.fullmatch(r"[0-9]+", actual_amount) is not None
             and int(actual_amount) == int(expected_amount)
         )
+
+    def _describe_settlement(
+        self, payment_created: bool, payment_proof: dict[str, Any] | None
+    ) -> str:
+        """Describe whether the payment for a failed request was settled.
+
+        Only the server's payment response header reports that; the HTTP status does not.
+
+        Args:
+            payment_created: Whether a payment authorization was created for the request.
+            payment_proof: The decoded payment response header, if the server sent one.
+
+        Returns:
+            str: A sentence describing the settlement state.
+
+        """
+        settled = payment_proof.get("success") if isinstance(payment_proof, dict) else None
+        if settled is True:
+            return "Payment was settled."
+        if settled is False:
+            return "Payment was not settled."
+        if payment_created:
+            return "A payment was sent, but the server did not report whether it was settled. Check before paying again."
+        return "No payment was sent."
 
     def _create_x402_client(
         self,
