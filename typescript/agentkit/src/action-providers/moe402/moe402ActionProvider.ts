@@ -19,6 +19,8 @@ export interface Moe402ActionProviderConfig {
   payer?: string;
   /** Optional x402 v2 `PAYMENT-SIGNATURE` or v1 `X-PAYMENT` header value. */
   xPayment?: string;
+  /** Optional signed `X-MOE-CREDIT-AUTH` proof for prepaid / trial `payer` wallet spend. */
+  creditAuth?: string;
   /** Optional partner referral code (e.g. `p-yourapp`) for 500 free calls + 2% USDC rev share. */
   partnerRef?: string;
   /** Request timeout in milliseconds (defaults to 8000). */
@@ -37,6 +39,7 @@ export class Moe402ActionProvider extends ActionProvider {
   private readonly baseUrl: string;
   private readonly defaultPayer?: string;
   private readonly defaultXPayment?: string;
+  private readonly defaultCreditAuth?: string;
   private readonly partnerRef?: string;
   private readonly timeoutMs: number;
 
@@ -50,6 +53,7 @@ export class Moe402ActionProvider extends ActionProvider {
     this.baseUrl = (config.baseUrl || DEFAULT_MOE402_BASE_URL).replace(/\/$/, "");
     this.defaultPayer = config.payer;
     this.defaultXPayment = config.xPayment;
+    this.defaultCreditAuth = config.creditAuth;
     this.partnerRef = config.partnerRef;
     this.timeoutMs = config.timeoutMs ?? 8000;
   }
@@ -83,7 +87,11 @@ Rule: Treat verdict === "BLOCK" as fail-closed and abort signing. Risk signal, n
 
     const input: Record<string, unknown> = {};
     if (args.tokenAddress) {
-      input.tokenAddress = args.tokenAddress;
+      if (args.chain === "solana") {
+        input.mintAddress = args.tokenAddress;
+      } else {
+        input.tokenAddress = args.tokenAddress;
+      }
     }
     if (args.to || args.data || args.value) {
       input.tx = {
@@ -203,6 +211,9 @@ Valid scenarios: "clean-swap", "permit2-drainer", "poisoned-mcp-invoice", "low-l
       };
       if (this.defaultXPayment) {
         headers["PAYMENT-SIGNATURE"] = this.defaultXPayment;
+      }
+      if (this.defaultCreditAuth) {
+        headers["X-MOE-CREDIT-AUTH"] = this.defaultCreditAuth;
       }
       if (this.partnerRef) {
         headers["X-MoE402-Ref"] = this.partnerRef;

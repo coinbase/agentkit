@@ -101,6 +101,33 @@ describe("Moe402ActionProvider", () => {
       expect(parsed.paymentRequired.x402Version).toBe(2);
     });
 
+    it("should send mintAddress instead of tokenAddress when chain is solana", async () => {
+      const mockSolana = {
+        schema: "moe402-verdict/v1",
+        verdict: "ALLOW",
+        riskScore: 12,
+        failClosed: false,
+      };
+      fetchMock.mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: jest.fn().mockResolvedValue(mockSolana),
+      });
+
+      const provider = moe402ActionProvider({ creditAuth: "signed-proof" });
+      await provider.checkPreTradeVerdict({
+        chain: "solana",
+        tokenAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      });
+
+      const [, init] = fetchMock.mock.calls[0];
+      const sentBody = JSON.parse(init.body as string);
+      expect(sentBody.chain).toBe("solana");
+      expect(sentBody.input.mintAddress).toBe("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+      expect(sentBody.input.tokenAddress).toBeUndefined();
+      expect(init.headers["X-MOE-CREDIT-AUTH"]).toBe("signed-proof");
+    });
+
     it("should reject empty pre-trade inputs before fetching", async () => {
       const provider = moe402ActionProvider();
       const result = await provider.checkPreTradeVerdict({ chain: "base" });
