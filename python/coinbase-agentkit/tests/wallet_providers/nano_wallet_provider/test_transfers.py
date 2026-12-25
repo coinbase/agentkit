@@ -51,6 +51,35 @@ def test_native_transfer_builds_valid_state_block(wallet_provider):
     assert len(block["signature"]) == 128
 
 
+def test_native_transfer_keeps_all_raw_digits(wallet_provider):
+    """A 31-digit raw amount (> 2**53) is sent exactly, not rounded to 28 digits."""
+    amount_raw = 1234567890123456789012345678901
+    before = 5 * 10**30
+    wallet_provider._account_info.return_value = {
+        "frontier": MOCK_TX_HASH,
+        "representative": MOCK_ADDRESS,
+        "balance": str(before),
+    }
+    wallet_provider._rpc.return_value = {"hash": MOCK_TX_HASH}
+    wallet_provider.native_transfer(MOCK_TO, Decimal("1.234567890123456789012345678901"))
+    block = wallet_provider._rpc.call_args.kwargs.get("block")
+    assert int(block["balance"]) == before - amount_raw
+
+
+def test_get_balance_keeps_all_raw_digits(wallet_provider):
+    """get_balance returns the exact XNO value of a 31-digit raw balance."""
+    wallet_provider._rpc.return_value = {"balance": "1234567890123456789012345678901"}
+    assert wallet_provider.get_balance() == Decimal("1.234567890123456789012345678901")
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "0.0000000000000000000000000000001", "abc"])
+def test_native_transfer_rejects_bad_amounts(wallet_provider, value):
+    """Zero, negative, sub-raw and non-numeric amounts never build a block."""
+    with pytest.raises(ValueError):
+        wallet_provider.native_transfer(MOCK_TO, value)
+    wallet_provider._rpc.assert_not_called()
+
+
 def test_native_transfer_insufficient_balance(wallet_provider):
     """Test that a send exceeding the balance is rejected."""
     wallet_provider._account_info.return_value = {

@@ -41,7 +41,7 @@ so callers can precompute work offline when they want to.
 from __future__ import annotations
 
 import os
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -268,7 +268,10 @@ class NanoWalletProvider(WalletProvider):
         """
         result = self._rpc("account_balance", account=self._address)
         balance = Decimal(str(result.get("balance", "0")))
-        return balance / self.RAW_PER_XNO
+        # Raw balances reach 39 digits; the default 28-digit context would round them.
+        with localcontext() as ctx:
+            ctx.prec = 80
+            return balance / self.RAW_PER_XNO
 
     def sign_message(self, message: str) -> str:
         """Sign a message with the account's Ed25519/Blake2b key.
@@ -301,6 +304,27 @@ class NanoWalletProvider(WalletProvider):
         """Get the name of the wallet provider."""
         return "nano_wallet_provider"
 
+    @classmethod
+    def _xno_to_raw(cls, value: Any) -> int:
+        """Convert an XNO amount to exact raw.
+
+        Works in an 80-digit context (the default 28 digits would turn
+        1.234567890123456789012345678901 XNO into ...679000 raw) and refuses
+        non-positive amounts and amounts finer than 1 raw instead of rounding.
+        """
+        try:
+            amount = Decimal(str(value).strip())
+        except InvalidOperation as e:
+            raise ValueError(f"invalid XNO amount: {value!r}") from e
+        if not amount.is_finite() or amount <= 0:
+            raise ValueError(f"XNO amount must be positive: {value!r}")
+        with localcontext() as ctx:
+            ctx.prec = 80
+            raw = amount * cls.RAW_PER_XNO
+            if raw != raw.to_integral_value():
+                raise ValueError(f"XNO amount finer than 1 raw: {value!r}")
+            return int(raw)
+
     def native_transfer(self, to: str, value: Decimal) -> str:
         """Transfer the native asset (XNO).
 
@@ -319,7 +343,7 @@ class NanoWalletProvider(WalletProvider):
             RuntimeError: If the account is read-only or the block is rejected.
 
         """
-        raw = int(Decimal(value) * self.RAW_PER_XNO)
+        raw = self._xno_to_raw(value)
         self._require_signing()
         info = self._account_info()
         frontier = info.get("frontier") or self.ZERO_HASH
