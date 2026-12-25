@@ -29,19 +29,26 @@ TWO_RAILS:OK NANO_FEE:0.000000 USDC_FEE:0.060000
 
 ## Run
 
-No wallet, no keys — the Nano rail settles through a documented in-memory RPC
-seam, so the example runs out of the box (and on CI):
+No funded wallet — the Nano rail signs a real state block with a public test
+seed and submits it to a documented in-memory RPC seam, so the example runs out
+of the box (and on CI):
 
 ```bash
 python3 two_rail_payment.py
 ```
 
-To exercise the real Nano RPC code path, point `NANO_RPC_URL` at a live node
-and set `NANO_ADDRESS` / `TO_NANO`:
+To settle live, set `NANO_SEED` (a funded account's seed) and `TO_NANO`. The
+provider talks to `NANO_RPC_URL`, or by default to `https://rainstorm.city/api`
+with `https://node.somenano.com/proxy` as fallback:
 
 ```bash
-NANO_RPC_URL=https://rpc.nano.to python3 two_rail_payment.py
+NANO_SEED=<64-hex seed> TO_NANO=nano_... python3 two_rail_payment.py
 ```
+
+A send needs proof-of-work at the send threshold (`fffffff800000000`). Set
+`NANO_WORK_URL` to a `work_generate` endpoint (a node or work server with work
+generation enabled); without it the provider computes the work locally in pure
+Python, which takes about 20-25 minutes on one core.
 
 The EVM rail is intentionally quote-only here: a live USDC settlement needs an
 EVM-funded `EthAccountWalletProvider`, which requires network keys this example

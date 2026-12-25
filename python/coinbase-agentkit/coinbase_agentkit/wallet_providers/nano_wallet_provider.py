@@ -30,17 +30,44 @@ to learn it was paid and spend the funds.
 
 About work (proof-of-work)
 --------------------------
-Work thresholds are not uniform across block types: a **send** requires work
-at or above ``fffffff800000000``, while a **receive/open** (the first block of
-an account) requires ``fffffe0000000000``. This provider asks the Nano RPC to
-generate the correct work for the block by passing ``do_work: true`` to
-``process``, and it exposes ``SEND_WORK_THRESHOLD`` / ``RECEIVE_WORK_THRESHOLD``
-so callers can precompute work offline when they want to.
+Every block carries a small proof-of-work nonce. Its difficulty is
+``u64_le(blake2b(digest_size=8)(u64_le(work) || root))``, where ``root`` is
+the block's ``previous`` hash, or the account public key for an open block.
+Thresholds are not uniform: a **send** needs ``fffffff800000000`` (about
+2^29 hashes on average), a **receive/open** needs ``fffffe0000000000``
+(about 2^23 hashes). The older epoch-1 value ``ffffffc000000000`` is too
+weak for a send today.
+
+Work comes from, in this order:
+
+1. a ``work`` value passed to :meth:`NanoWalletProvider.native_transfer` or
+   :meth:`NanoWalletProvider.receive` (precomputed, e.g. right after the
+   previous block was confirmed);
+2. a ``work_generate`` endpoint set by ``work_url`` or ``NANO_WORK_URL``
+   (a node or work server with work generation enabled);
+3. a local pure-Python loop (see :meth:`NanoWalletProvider.generate_work`).
+
+Work from every source is checked locally against the threshold before the
+block is published.
+
+RPC
+---
+The provider speaks the standard Nano node JSON-RPC (``account_info``,
+``account_balance``, ``receivable``, ``block_info``, ``process``). Nodes
+answer with top-level fields and report failures in an ``error`` field. Set
+``rpc_url`` or ``NANO_RPC_URL`` to use your own node; otherwise the provider
+uses ``https://rainstorm.city/api`` and falls back to
+``https://node.somenano.com/proxy`` when the first cannot be reached.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import secrets
+import urllib.request
+from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
@@ -65,7 +92,13 @@ class NanoWalletProviderConfig(BaseModel):
         None,
         description="64-hex seed used to derive the signing key (required to send/receive)",
     )
-    rpc_url: str | None = Field(None, description="Nano RPC endpoint (default: a public node)")
+    rpc_url: str | None = Field(
+        None, description="Nano RPC endpoint (default: NANO_RPC_URL, else public nodes)"
+    )
+    work_url: str | None = Field(
+        None,
+        description="work_generate endpoint (default: NANO_WORK_URL, else local work)",
+    )
 
 
 class NanoWalletProvider(WalletProvider):
@@ -74,7 +107,7 @@ class NanoWalletProvider(WalletProvider):
     Nano has no gas and no per-transfer fee, so a transfer settles for exactly
     the amount requested. Transfers are submitted as signed ``state`` blocks;
     the provider signs with the account's Ed25519/Blake2b key derived from the
-    configured seed and asks the RPC to generate proof-of-work.
+    configured seed and attaches proof-of-work that it checks locally.
     """
 
     #: Nano's transactional currency is XNO (1 XNO = 10^30 raw).
@@ -84,6 +117,14 @@ class NanoWalletProvider(WalletProvider):
     SEND_WORK_THRESHOLD = "fffffff800000000"
     #: Work threshold for a receive / open block (>= this value).
     RECEIVE_WORK_THRESHOLD = "fffffe0000000000"
+
+    #: Public nodes used when neither ``rpc_url`` nor ``NANO_RPC_URL`` is set,
+    #: tried in order when one cannot be reached.
+    DEFAULT_RPC_URLS = ("https://rainstorm.city/api", "https://node.somenano.com/proxy")
+    #: Seconds to wait for an RPC answer, and for a ``work_generate`` answer.
+    RPC_TIMEOUT_S = 10
+    WORK_TIMEOUT_S = 120
+    USER_AGENT = "coinbase-agentkit-nano"
 
     #: All-zero previous-hash: the value a block uses when the account is unopened.
     ZERO_HASH = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -103,7 +144,12 @@ class NanoWalletProvider(WalletProvider):
         """
         self.config = config
         self._seed = config.seed
-        self._rpc_url: str = config.rpc_url or str(os.getenv("NANO_RPC_URL", "https://rpc.nano.to"))
+        configured_url = config.rpc_url or os.getenv("NANO_RPC_URL")
+        self._rpc_urls: list[str] = (
+            [configured_url] if configured_url else list(self.DEFAULT_RPC_URLS)
+        )
+        self._rpc_url: str = self._rpc_urls[0]
+        self._work_url: str | None = config.work_url or os.getenv("NANO_WORK_URL") or None
         if not config.address and not self._seed:
             raise ValueError("NanoWalletProvider needs an address or a seed")
         seed_local = self._seed  # narrowed by the guard above
@@ -141,8 +187,6 @@ class NanoWalletProvider(WalletProvider):
         Uses the same key-derivation the reference Nano wallet uses: the
         private key is ``blake2b(seed || index_4bytes)`` with digest size 32.
         """
-        import hashlib
-
         from ed25519_blake2b import SigningKey
 
         seed_b = NanoWalletProvider._hex_to_bytes(seed)
@@ -175,8 +219,6 @@ class NanoWalletProvider(WalletProvider):
 
     def _hash_block(self, block: dict[str, Any]) -> str:
         """Compute the 32-byte hash of a ``state`` block (Blake2b preamble)."""
-        import hashlib
-
         b = hashlib.blake2b(digest_size=32)
         b.update(
             self._hex_to_bytes("0000000000000000000000000000000000000000000000000000000000000006")
@@ -202,45 +244,156 @@ class NanoWalletProvider(WalletProvider):
         if not self._signing_key:
             raise RuntimeError("this NanoWalletProvider is read-only: pass a seed to sign blocks")
 
-    def _rpc(self, action: str, **params: Any) -> dict[str, Any]:
-        """Call the Nano RPC and return its ``result``."""
-        import json
-        import urllib.request
-
-        body = json.dumps({"action": action, **params}).encode()
+    def _post(self, url: str, body: bytes, timeout: float) -> dict[str, Any]:
+        """POST a JSON body and return the decoded JSON object."""
         req = urllib.request.Request(
-            self._rpc_url,
+            url,
             data=body,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "User-Agent": self.USER_AGENT},
             method="POST",
         )
-        try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data: dict[str, Any] = json.loads(resp.read().decode())
-        except Exception as e:
-            raise RuntimeError(f"Nano RPC call failed for action '{action}': {e!s}") from e
-        if "error" in data:
-            raise RuntimeError(f"Nano RPC error for action '{action}': {data['error']}")
-        result: dict[str, Any] = data.get("result", {})
-        return result
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode())
+        if not isinstance(data, dict):
+            raise ValueError(f"expected a JSON object, got {type(data).__name__}")
+        return data
+
+    def _rpc(self, action: str, **params: Any) -> dict[str, Any]:
+        """Call the Nano RPC and return its JSON answer.
+
+        A node answers with top-level fields (``{"balance": ...}``), not a
+        ``result`` wrapper. An ``error`` field is raised as ``RuntimeError``.
+        When the endpoint is the built-in default, an unreachable node is
+        skipped for the next one; a node's ``error`` answer is never retried.
+        """
+        body = json.dumps({"action": action, **params}).encode()
+        failure: Exception | None = None
+        for url in self._rpc_urls:
+            try:
+                data = self._post(url, body, self.RPC_TIMEOUT_S)
+            except Exception as e:
+                failure = e
+                continue
+            if "error" in data:
+                raise RuntimeError(f"Nano RPC error for action '{action}': {data['error']}")
+            return data
+        raise RuntimeError(f"Nano RPC call failed for action '{action}': {failure!s}") from failure
+
+    @staticmethod
+    def _require_field(data: Mapping[str, Any], field: str, action: str) -> Any:
+        if field not in data or data[field] in (None, ""):
+            raise RuntimeError(f"Nano RPC answer to '{action}' has no '{field}' field")
+        return data[field]
 
     def _account_info(self) -> dict[str, Any]:
-        """Return the current account state: frontier, representative, balance (raw)."""
-        return self._rpc("account_info", account=self._address)
+        """Return the current account state: frontier, representative, balance (raw).
+
+        Raises ``RuntimeError`` ("Account not found") for an unopened account.
+        """
+        info = self._rpc("account_info", account=self._address, representative="true")
+        for field in ("frontier", "representative", "balance"):
+            self._require_field(info, field, "account_info")
+        return info
+
+    # -------------------------------------------------------------
+    # Proof-of-work
+    # -------------------------------------------------------------
+    @staticmethod
+    def work_difficulty(root: str, work: str) -> int:
+        """Return the difficulty of ``work`` (16 hex) for a 64-hex ``root``.
+
+        ``difficulty = u64_le(blake2b(digest_size=8)(u64_le(work) || root))``.
+        The work string is the u64 in big-endian hex, so its bytes are
+        reversed before hashing.
+        """
+        nonce = int(work, 16).to_bytes(8, "little")
+        digest = hashlib.blake2b(nonce + bytes.fromhex(root), digest_size=8).digest()
+        return int.from_bytes(digest, "little")
+
+    @classmethod
+    def generate_work(cls, root: str, threshold: str, start: int | None = None) -> str:
+        """Compute work for ``root`` at ``threshold`` with a local pure-Python loop.
+
+        CPU cost: one core, single thread. CPython's ``hashlib`` does roughly
+        0.4 million hashes a second, so a receive/open block (threshold
+        ``fffffe0000000000``, about 8.4 million hashes on average) takes about
+        20 s, and a send (``fffffff800000000``, about 537 million hashes on
+        average) takes about 20-25 minutes, with long tails (the 95th
+        percentile is about three times the mean). For sends, prefer a
+        ``work_generate`` endpoint (``NANO_WORK_URL``) or precomputed work.
+
+        Args:
+            root (str): 64-hex block root (``previous``, or the account public
+                key for an open block).
+            threshold (str): 16-hex minimum difficulty.
+            start (int | None): First nonce to try (random when omitted).
+
+        Returns:
+            str: The work value, 16 lowercase hex characters.
+
+        """
+        thr = int(threshold, 16)
+        root_b = bytes.fromhex(root)
+        nonce = secrets.randbits(64) if start is None else start
+        blake2b = hashlib.blake2b
+        while True:
+            digest = blake2b(nonce.to_bytes(8, "little") + root_b, digest_size=8).digest()
+            if int.from_bytes(digest, "little") >= thr:
+                return f"{nonce:016x}"
+            nonce = (nonce + 1) & 0xFFFFFFFFFFFFFFFF
+
+    def _work_root(self, block: Mapping[str, Any]) -> str:
+        if block["previous"] == self.ZERO_HASH:
+            return self._public_key_from_address(block["account"])
+        return str(block["previous"])
+
+    def _remote_work(self, root: str, threshold: str) -> str:
+        assert self._work_url is not None
+        body = json.dumps({"action": "work_generate", "hash": root, "difficulty": threshold})
+        try:
+            data = self._post(self._work_url, body.encode(), self.WORK_TIMEOUT_S)
+        except Exception as e:
+            raise RuntimeError(f"work_generate call failed: {e!s}") from e
+        if "error" in data:
+            raise RuntimeError(f"work_generate error: {data['error']}")
+        return str(self._require_field(data, "work", "work_generate"))
+
+    def _work_for(
+        self, block: Mapping[str, Any], threshold: str, work: str | Mapping[str, Any] | None
+    ) -> str:
+        """Pick the block's work (given, remote, or local) and check it locally."""
+        root = self._work_root(block)
+        if isinstance(work, Mapping):
+            work = str(self._require_field(work, "work", "work"))
+        if work is None:
+            work = (
+                self._remote_work(root, threshold)
+                if self._work_url
+                else self.generate_work(root, threshold)
+            )
+        try:
+            difficulty = self.work_difficulty(root, work)
+        except ValueError as e:
+            raise ValueError(f"invalid work value: {work!r}") from e
+        if len(work) != 16 or difficulty < int(threshold, 16):
+            raise ValueError(
+                f"work {work} has difficulty {difficulty:016x}, below the {threshold} threshold"
+            )
+        return work.lower()
 
     def _process(self, block: dict[str, Any], subtype: str) -> str:
-        """Submit a signed block, asking the RPC to generate its work.
+        """Publish a signed block (with work attached) and return its hash.
 
-        Returns the confirmed block hash.
+        If the node already holds the block (``Old block``, e.g. after a retry
+        on the fallback node), the locally computed hash is returned.
         """
-        result = self._rpc(
-            "process",
-            subtype=subtype,
-            json_block="true",
-            block=block,
-            do_work="true",
-        )
-        return str(result.get("hash", ""))
+        try:
+            result = self._rpc("process", subtype=subtype, json_block="true", block=block)
+        except RuntimeError as e:
+            if "old block" in str(e).lower():
+                return self._hash_block(block)
+            raise
+        return str(self._require_field(result, "hash", "process"))
 
     # -------------------------------------------------------------
     # WalletProvider interface
@@ -267,7 +420,7 @@ class NanoWalletProvider(WalletProvider):
 
         """
         result = self._rpc("account_balance", account=self._address)
-        balance = Decimal(str(result.get("balance", "0")))
+        balance = Decimal(str(self._require_field(result, "balance", "account_balance")))
         # Raw balances reach 39 digits; the default 28-digit context would round them.
         with localcontext() as ctx:
             ctx.prec = 80
@@ -291,8 +444,6 @@ class NanoWalletProvider(WalletProvider):
             RuntimeError: If the provider is read-only (no seed).
 
         """
-        import hashlib
-
         self._require_signing()
         h = hashlib.blake2b(digest_size=32)
         msg = message.encode() if isinstance(message, str) else message
@@ -325,7 +476,9 @@ class NanoWalletProvider(WalletProvider):
                 raise ValueError(f"XNO amount finer than 1 raw: {value!r}")
             return int(raw)
 
-    def native_transfer(self, to: str, value: Decimal) -> str:
+    def native_transfer(
+        self, to: str, value: Decimal, work: str | Mapping[str, Any] | None = None
+    ) -> str:
         """Transfer the native asset (XNO).
 
         Builds and signs a Nano ``state`` send block. The recipient's account
@@ -335,6 +488,11 @@ class NanoWalletProvider(WalletProvider):
         Args:
             to (str): The destination Nano account.
             value (Decimal): The amount to send, in XNO.
+            work (str | Mapping | None): Optional precomputed work for the
+                account's current frontier (16 hex, or a mapping with a
+                ``work`` field such as a ``work_generate`` answer). When
+                omitted, work comes from ``NANO_WORK_URL`` or is computed
+                locally (slow for a send; see :meth:`generate_work`).
 
         Returns:
             str: The hash of the published send block confirming the transfer.
@@ -346,9 +504,9 @@ class NanoWalletProvider(WalletProvider):
         raw = self._xno_to_raw(value)
         self._require_signing()
         info = self._account_info()
-        frontier = info.get("frontier") or self.ZERO_HASH
-        representative = info.get("representative") or self._address
-        before_balance = int(info.get("balance", "0"))
+        frontier = info["frontier"]
+        representative = info["representative"]
+        before_balance = int(info["balance"])
         if raw > before_balance:
             raise RuntimeError(
                 f"insufficient balance: {before_balance} raw available, tried to send {raw}"
@@ -363,6 +521,7 @@ class NanoWalletProvider(WalletProvider):
             "link_as_account": to,
         }
         block["signature"] = self._sign_block(block)
+        block["work"] = self._work_for(block, self.SEND_WORK_THRESHOLD, work)
         return self._process(block, "send")
 
     # -------------------------------------------------------------
@@ -380,20 +539,22 @@ class NanoWalletProvider(WalletProvider):
                 its amount in raw, and the sending account.
 
         """
-        result = self._rpc("receivable", account=self._address)
-        blocks = result.get("blocks") or {}
+        result = self._rpc("receivable", account=self._address, source="true")
+        blocks = result.get("blocks") or {}  # a node answers "" when nothing is pending
+        if not isinstance(blocks, Mapping):
+            raise RuntimeError("Nano RPC 'receivable' answer has no amounts (source ignored)")
         out = []
         for h, info in blocks.items():
             out.append(
                 {
                     "hash": h,
-                    "amount": int(info.get("amount", "0")),
+                    "amount": int(self._require_field(info, "amount", "receivable")),
                     "source": info.get("source", ""),
                 }
             )
         return out
 
-    def receive(self, block_hash: str) -> str:
+    def receive(self, block_hash: str, work: str | Mapping[str, Any] | None = None) -> str:
         """Receive a pending send, publishing the matching ``state`` receive block.
 
         Credits the incoming amount to this account's balance and removes it from
@@ -402,6 +563,9 @@ class NanoWalletProvider(WalletProvider):
 
         Args:
             block_hash (str): The send block hash to receive (from :meth:`receivable`).
+            work (str | Mapping | None): Optional precomputed work (see
+                :meth:`native_transfer`). Local work for a receive takes about
+                20 s on one CPython core.
 
         Returns:
             str: The hash of the published receive block.
@@ -413,13 +577,15 @@ class NanoWalletProvider(WalletProvider):
         self._require_signing()
         # The receive block's link is the send block hash; amount comes from the block info.
         info = self._rpc("block_info", json_block="true", hash=block_hash)
-        amount = int(info.get("amount", "0"))
+        amount = int(self._require_field(info, "amount", "block_info"))
         try:
             account_info = self._account_info()
-            frontier = account_info.get("frontier") or self.ZERO_HASH
-            representative = account_info.get("representative") or self._address
-            before_balance = int(account_info.get("balance", "0"))
-        except RuntimeError:
+            frontier = account_info["frontier"]
+            representative = account_info["representative"]
+            before_balance = int(account_info["balance"])
+        except RuntimeError as e:
+            if "account not found" not in str(e).lower():
+                raise
             # Unopened account: this receive is the account's first (open) block.
             frontier = self.ZERO_HASH
             representative = self._address
@@ -433,4 +599,5 @@ class NanoWalletProvider(WalletProvider):
             "link": block_hash,
         }
         block["signature"] = self._sign_block(block)
+        block["work"] = self._work_for(block, self.RECEIVE_WORK_THRESHOLD, work)
         return self._process(block, "receive")

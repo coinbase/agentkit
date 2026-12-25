@@ -16,6 +16,7 @@ from .conftest import (
     MOCK_ADDRESS,
     MOCK_TO,
     MOCK_TX_HASH,
+    TEST_WORK_THRESHOLD,
 )
 
 
@@ -39,8 +40,13 @@ def test_native_transfer_builds_valid_state_block(wallet_provider):
     assert call_args.kwargs.get("subtype") == "send"
     block = call_args.kwargs.get("block")
     assert block["type"] == "state"
-    for field in ("account", "previous", "representative", "balance", "link", "signature"):
+    for field in ("account", "previous", "representative", "balance", "link", "signature", "work"):
         assert field in block
+    # work is checked against the frontier; the RPC is not asked to compute it
+    assert "do_work" not in call_args.kwargs
+    assert NanoWalletProvider.work_difficulty(MOCK_TX_HASH, block["work"]) >= int(
+        TEST_WORK_THRESHOLD, 16
+    )
     assert block["account"] == MOCK_ADDRESS
     assert block["previous"] == MOCK_TX_HASH
     # balance after debit == before - amount
@@ -120,7 +126,7 @@ def test_receivable_lists_pending(wallet_provider):
     assert pending[0]["hash"] == MOCK_TX_HASH
     assert pending[0]["amount"] == 1000000000000000000000000000000
     assert pending[0]["source"] == "nano_1abc"
-    wallet_provider._rpc.assert_called_once_with("receivable", account=MOCK_ADDRESS)
+    wallet_provider._rpc.assert_called_once_with("receivable", account=MOCK_ADDRESS, source="true")
 
 
 def test_receive_builds_valid_receive_block(wallet_provider):

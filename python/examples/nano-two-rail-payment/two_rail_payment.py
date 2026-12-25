@@ -17,7 +17,8 @@ Run (no wallet, no keys — transfers are quoted against a local stub):
     python3 two_rail_payment.py
 
 The Nano rail settles through a documented stub RPC seam so the example runs
-with no keys; point ``NANO_RPC_URL`` at a real Nano node to settle live. The
+with no funded keys. Set ``NANO_SEED`` (and optionally ``NANO_RPC_URL`` and
+``NANO_WORK_URL``) to settle live. The
 EVM rail is quoted with its real fee + gas profile, and a live settlement is
 left to an ``EthAccountWalletProvider`` (an EVM network key is required there,
 which this example deliberately does not ship).
@@ -40,15 +41,25 @@ from coinbase_agentkit.wallet_providers import NanoWalletProvider, NanoWalletPro
 AMOUNT_USD = Decimal("1.00")
 
 
-class StubNanoRpc:
-    """Offline, keyless Nano RPC seam (the 'process'/'account_balance' subset).
+# Public test seed (all zeros): anyone can derive its key, so never fund it.
+STUB_SEED = "0" * 64
+# The stub account's frontier and a matching send-level work value, both taken from
+# the work_generate example in the docs.nano.org RPC reference, so the stub needs
+# no proof-of-work computation.
+STUB_FRONTIER = "718CC2121C3E641059BC1C2CFC45666C99E8AE922F7A807B7D07B62C995D79E2"
+STUB_WORK = "2b3d689bbcb21dca"
 
-    A real deployment replaces this with a live Nano node via ``NANO_RPC_URL``;
-    the provider's ``native_transfer``/``get_balance`` call path is unchanged.
+
+class StubNanoRpc:
+    """Offline Nano RPC seam (the 'account_info'/'account_balance'/'process' subset).
+
+    Answers have the same top-level shape a Nano node returns. A live run drops
+    this stub; the provider's ``native_transfer``/``get_balance`` path is unchanged.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, representative: str) -> None:
         self._balance = str(int(Decimal("50") * (10**30)))  # 50 XNO expressed in raw
+        self._representative = representative
 
     def __call__(self, action: str, **params):
         """Call the stub RPC and return a canned response for known actions.
@@ -62,11 +73,16 @@ class StubNanoRpc:
 
         """
         if action == "account_balance":
-            return {"balance": self._balance}
+            return {"balance": self._balance, "receivable": "0"}
+        if action == "account_info":
+            return {
+                "frontier": STUB_FRONTIER,
+                "representative": self._representative,
+                "balance": self._balance,
+            }
         if action == "process":
-            block = params.get("json_block", {})
-            return {"hash": "stub_hash_" + block.get("to", "")[-8:]}
-        return {}
+            return {"hash": "stub_hash_" + params["block"]["link"][-8:]}
+        return {"error": f"stub has no '{action}'"}
 
 
 def quote_nano() -> tuple[str, Decimal, float]:
@@ -96,28 +112,26 @@ def main() -> None:
 
     to_nano = os.getenv(
         "TO_NANO",
-        "nano_3r4e2w1q9o8p7i6u5y4t3r2e1w0q9z8x7c6v5b4n3m2l1k0j9h8g7f6d5s4a",
+        "nano_3pdripjhteyymwjnaspc5nd96gyxgcdxcskiwwwoqxttnrncrxi974riid94",
     )
 
+    live_seed = os.getenv("NANO_SEED")
     provider = NanoWalletProvider(
-        NanoWalletProviderConfig(
-            address=os.getenv(
-                "NANO_ADDRESS",
-                "nano_1q7x4j5x8g1y6kq3m2n9z0f4d8s7a2c6b5e3h1j0k9l8m7n6o5p4q3r2s1t0u",
-            ),
-            rpc_url=os.getenv("NANO_RPC_URL", "https://rpc.nano.to"),
-        )
+        # rpc_url / work_url default to NANO_RPC_URL / NANO_WORK_URL
+        NanoWalletProviderConfig(seed=live_seed or STUB_SEED)
     )
-    # Keyless local seam (documented above). For a live rail, drop the StubNanoRpc
-    # assignment; the provider's own process/account_balance path is used.
-    provider._rpc = StubNanoRpc()
+    work = None
+    if not live_seed:
+        # Local seam (documented above): nothing is published.
+        provider._rpc = StubNanoRpc(provider.get_address())
+        work = STUB_WORK
 
     print(f"Settling ${AMOUNT_USD} of an x402-priced call on TWO rails")
     print("=" * 58)
 
     print(f"\n[{cur}] Nano (XNO) rail: fee_usd={fee}, finality_s={fin}s")
     xno = AMOUNT_USD / Decimal("10")  # example rate: $10 / 1 XNO
-    tx = provider.native_transfer(to_nano, xno)
+    tx = provider.native_transfer(to_nano, xno, work=work)
     bal = provider.get_balance()
     print(f"  settle -> tx={tx}")
     print(f"  provider balance (XNO) -> {bal}")
