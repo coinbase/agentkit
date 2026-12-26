@@ -236,12 +236,15 @@ If you receive a 402 Payment Required response, use retry_http_request_with_x402
             method = args.get("method") or "GET"
             can_have_body = method in ["POST", "PUT", "PATCH"]
 
+            # Do not follow redirects: the allowlist is checked against the requested URL
+            # only, so a redirect could otherwise send the request to an unregistered origin.
             response = requests.request(
                 url=final_url,
                 method=method,
                 headers=args.get("headers"),
                 json=args.get("body") if can_have_body else None,
                 timeout=30,
+                allow_redirects=False,
             )
 
             # Retry with other http method for 404 status code
@@ -254,6 +257,7 @@ If you receive a 402 Payment Required response, use retry_http_request_with_x402
                     headers=args.get("headers"),
                     json=args.get("body") if can_have_body else None,
                     timeout=30,
+                    allow_redirects=False,
                 )
 
             if response.status_code != 402:
