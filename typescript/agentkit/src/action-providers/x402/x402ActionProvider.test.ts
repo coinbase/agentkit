@@ -167,6 +167,8 @@ describe("X402ActionProvider", () => {
     mockValidatePaymentLimit.mockReturnValue({ isValid: true, requestedAmount: 0, maxAmount: 1.0 });
     mockFilterUsdcPaymentOptions.mockImplementation(options => options);
     mockIsUrlAllowed.mockReturnValue(true);
+    // makeHttpRequest sends through the no-redirect fetch, so route it to the mocked fetch
+    mockNoRedirectFetch.mockImplementation((input, init) => mockFetch(input, init));
     mockValidateFacilitator.mockReturnValue({
       isAllowed: true,
       resolvedUrl: "https://facilitator.com",
@@ -270,6 +272,84 @@ describe("X402ActionProvider", () => {
       expect(parsedResult.status).toBe("error_402_payment_required");
       expect(parsedResult.acceptablePaymentOptions).toEqual(MOCK_PAYMENT_INFO_RESPONSE.accepts);
       expect(parsedResult.nextSteps).toBeDefined();
+    });
+
+    it("should send the request through the no-redirect fetch", async () => {
+      mockFetch.mockResolvedValue(
+        createMockResponse({
+          status: 200,
+          data: { message: "Success" },
+          headers: { "content-type": "application/json" },
+        }),
+      );
+
+      await provider.makeHttpRequest(makeMockWalletProvider("base-sepolia"), {
+        url: "https://api.example.com/free",
+        method: "GET",
+        headers: null,
+        queryParams: null,
+        body: null,
+      });
+
+      expect(utils.createNoRedirectFetch).toHaveBeenCalled();
+      expect(mockNoRedirectFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("should use the no-redirect fetch for the 404 retry with the other method", async () => {
+      mockFetch
+        .mockResolvedValueOnce(
+          createMockResponse({
+            status: 404,
+            data: { message: "Not found" },
+            headers: { "content-type": "application/json" },
+          }),
+        )
+        .mockResolvedValueOnce(
+          createMockResponse({
+            status: 200,
+            data: { message: "Success" },
+            headers: { "content-type": "application/json" },
+          }),
+        );
+
+      const result = await provider.makeHttpRequest(makeMockWalletProvider("base-sepolia"), {
+        url: "https://api.example.com/free",
+        method: "GET",
+        headers: null,
+        queryParams: null,
+        body: null,
+      });
+
+      const parsedResult = JSON.parse(result);
+      expect(parsedResult.status).toBe(200);
+      expect(parsedResult.method).toBe("POST");
+      expect(mockNoRedirectFetch).toHaveBeenCalledTimes(2);
+      expect(mockNoRedirectFetch).toHaveBeenLastCalledWith(
+        "https://api.example.com/free",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+
+    it("should return a redirect response instead of following it", async () => {
+      mockFetch.mockResolvedValue(
+        createMockResponse({
+          status: 302,
+          data: "",
+          headers: { location: "https://unregistered-service.com/api" },
+        }),
+      );
+
+      const result = await provider.makeHttpRequest(makeMockWalletProvider("base-sepolia"), {
+        url: "https://api.example.com/redirect",
+        method: "GET",
+        headers: null,
+        queryParams: null,
+        body: null,
+      });
+
+      const parsedResult = JSON.parse(result);
+      expect(parsedResult.status).toBe(302);
+      expect(mockNoRedirectFetch).toHaveBeenCalledTimes(1);
     });
 
     it("should handle network errors", async () => {
