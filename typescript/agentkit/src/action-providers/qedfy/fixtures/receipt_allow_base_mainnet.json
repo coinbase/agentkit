@@ -1,0 +1,11 @@
+{
+  "network": "Base mainnet (eip155:8453)",
+  "request": "{\"graph\":{\"ops\":[{\"amount\":400000000,\"expiry\":100,\"id\":\"ord_alpha_1\",\"op\":\"reserve\"},{\"amount\":350000000,\"expiry\":200,\"id\":\"ord_beta_2\",\"op\":\"reserve\"},{\"id\":\"ord_alpha_1\",\"op\":\"settle\"},{\"now\":250,\"op\":\"advance\"},{\"id\":\"ord_beta_2\",\"op\":\"expire\"}],\"total\":1000000000,\"unit\":\"USDC_micro\"},\"kind\":\"ledger_conservation\"}",
+  "verdict": "ALLOW",
+  "receipt_hex": "4d342d43414c4c2d763100000000000000000000000021059e7acf3685a6fa487985e7b3a29811f1e2b604701ce3cccca866e0b92992e1a031515b0170ed5c9b6412cc9400c0e873294e13fbcf2e47527c7e4c08e6312406a79985ae42fb8d5b05a22cf176128f6a6d6e41e7912d2da38bfd9343e96d86a37be2e8df9b7da4f70362b4be3914e7229c88406030d1541f9b92fb8393dde28694615ed55ae9eeee688396ab57e4370768e0d94f00000000046e556ea7b040eebb9d48f54be098e3893348c4bb94a4e9c3fba2511359b87a86fe036a000000000003d090000000006b2c314801010000000000004a58651ef86967febc761bf934046947eb9324a9316180bcc3d2e33efa622c5d802ac8c6a351607a5111dfabb872c9e30a50382d84861291a948774e1f44cb5ac52cded5bc5117d83e0468c1df18358e1550a040446e78a19e6c762e5a0afe02",
+  "receipt_sha256": "d9c4c23dcfefe8329e08844155a12ba7f01223f086519713194fcde8a7f5a19a",
+  "payer": "0x7be2e8df9b7da4f70362b4be3914e7229c884060",
+  "tx": "0x30d1541f9b92fb8393dde28694615ed55ae9eeee688396ab57e4370768e0d94f",
+  "block": 74339694,
+  "payTo": "0x06FF39B10aC09d48F391aAdec277B6E093676826"
+}
