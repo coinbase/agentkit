@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
+import re
 from typing import Any
 
 import requests
@@ -24,6 +26,7 @@ from .schemas import (
     EmptySchema,
     HttpRequestSchema,
     ListX402ServicesSchema,
+    PaymentOptionSchema,
     RegisterServiceSchema,
     RetryWithX402Schema,
     X402Config,
@@ -421,7 +424,8 @@ DO NOT use this action directly without first trying make_http_request!""",
                     indent=2,
                 )
 
-            # Validate payment amount against limit
+            # Early check on the caller-declared option; the signed amount comes from the server's 402
+            # and is capped by x402 spend controls (see `_create_x402_client`).
             payment_amount = (
                 selected_payment_option.max_amount_required
                 or selected_payment_option.amount
@@ -468,7 +472,47 @@ DO NOT use this action directly without first trying make_http_request!""",
                 )
 
             # Create x402 client with appropriate signer
-            client = self._create_x402_client(wallet_provider)
+            client = self._create_x402_client(wallet_provider, selected_payment_option)
+            created_payment: dict[str, Any] | None = None
+
+            def record_created_payment(context: Any) -> None:
+                nonlocal created_payment
+                version = getattr(context.payment_required, "x402_version", 2)
+                req = context.selected_requirements
+                req_amount = self._get_requirement_amount(version, req)
+                payload_dict = getattr(context.payment_payload, "payload", None)
+                auth_dict = (
+                    payload_dict.get("authorization") if isinstance(payload_dict, dict) else None
+                )
+                signed_amount = (
+                    auth_dict.get("value")
+                    if isinstance(auth_dict, dict) and isinstance(auth_dict.get("value"), str)
+                    else req_amount
+                )
+                signed_pay_to = (
+                    auth_dict.get("to")
+                    if isinstance(auth_dict, dict) and isinstance(auth_dict.get("to"), str)
+                    else req.pay_to
+                )
+                req_matches = self._matches_selected_payment_option(
+                    version, req, selected_payment_option
+                )
+                auth_matches = (
+                    signed_amount is not None
+                    and req_amount is not None
+                    and re.fullmatch(r"[0-9]+", signed_amount) is not None
+                    and re.fullmatch(r"[0-9]+", req_amount) is not None
+                    and int(signed_amount) == int(req_amount)
+                    and signed_pay_to == req.pay_to
+                )
+                created_payment = {
+                    "network": req.network,
+                    "asset": req.asset,
+                    "amount": signed_amount or "",
+                    "matches_selection": req_matches and auth_matches,
+                }
+
+            client.on_after_payment_creation(record_created_payment)
 
             # Build URL with query params and determine if body is allowed
             final_url = build_url_with_params(url, args.get("query_params"))
@@ -488,6 +532,7 @@ DO NOT use this action directly without first trying make_http_request!""",
                 url=final_url,
                 headers=headers,
                 json=body if can_have_body and body else None,
+                allow_redirects=False,
             )
 
             data = self._parse_response_data(response)
@@ -504,13 +549,6 @@ DO NOT use this action directly without first trying make_http_request!""",
                 except Exception:
                     # If parsing fails, include raw header
                     payment_proof = {"raw": payment_response_header}
-
-            # Get the amount used (supports both v1 and v2 formats)
-            amount_used = (
-                selected_payment_option.max_amount_required
-                or selected_payment_option.amount
-                or selected_payment_option.price
-            )
 
             # Check if the response was successful
             # Payment is only settled on 200 status
@@ -529,6 +567,18 @@ DO NOT use this action directly without first trying make_http_request!""",
                     indent=2,
                 )
 
+            if created_payment is not None and not created_payment["matches_selection"]:
+                return json.dumps(
+                    {
+                        "error": True,
+                        "message": "Payment authorization mismatch",
+                        "details": (
+                            "The created payment authorization did not match the selected payment option."
+                        ),
+                    },
+                    indent=2,
+                )
+
             return json.dumps(
                 {
                     "status": "success",
@@ -537,11 +587,15 @@ DO NOT use this action directly without first trying make_http_request!""",
                     "details": {
                         "url": final_url,
                         "method": method,
-                        "paymentUsed": {
-                            "network": selected_payment_option.network,
-                            "asset": selected_payment_option.asset,
-                            "amount": amount_used,
-                        },
+                        "paymentUsed": (
+                            {
+                                "network": created_payment["network"],
+                                "asset": created_payment["asset"],
+                                "amount": created_payment["amount"],
+                            }
+                            if created_payment is not None
+                            else None
+                        ),
                         "paymentProof": payment_proof,
                     },
                 },
@@ -638,6 +692,7 @@ Unless specifically instructed otherwise, prefer the two-step approach with make
                 url=final_url,
                 headers=headers,
                 json=body if can_have_body and body else None,
+                allow_redirects=False,
             )
 
             data = self._parse_response_data(response)
@@ -852,17 +907,82 @@ These are the only services that can be called using make_http_request or make_h
 
         return False
 
-    def _create_x402_client(self, wallet_provider: EvmWalletProvider) -> x402ClientSync:
+    @staticmethod
+    def _get_requirement_amount(version: int, requirement: Any) -> str | None:
+        """Extract the atomic payment amount from a v1 or v2 payment requirement."""
+        return requirement.max_amount_required if version == 1 else requirement.amount
+
+    @classmethod
+    def _matches_selected_payment_option(
+        cls,
+        version: int,
+        requirement: Any,
+        selected_payment_option: PaymentOptionSchema,
+    ) -> bool:
+        """Return True iff a fresh 402 requirement exactly matches the caller-selected option."""
+        expected_amount = (
+            selected_payment_option.max_amount_required or selected_payment_option.amount
+        )
+        actual_amount = cls._get_requirement_amount(version, requirement)
+        return (
+            requirement.scheme == selected_payment_option.scheme
+            and requirement.network == selected_payment_option.network
+            and requirement.asset == selected_payment_option.asset
+            and requirement.pay_to == selected_payment_option.pay_to
+            and expected_amount is not None
+            and actual_amount is not None
+            and re.fullmatch(r"[0-9]+", expected_amount) is not None
+            and re.fullmatch(r"[0-9]+", actual_amount) is not None
+            and int(actual_amount) == int(expected_amount)
+        )
+
+    def _create_x402_client(
+        self,
+        wallet_provider: EvmWalletProvider,
+        selected_payment_option: PaymentOptionSchema | None = None,
+    ) -> x402ClientSync:
         """Create an x402 client configured for the given wallet provider.
 
         Args:
             wallet_provider: The wallet provider to configure the client for
+            selected_payment_option: Approved option to bind to fresh 402 requirements, if any
 
         Returns:
-            Configured x402ClientSync
+            Configured x402ClientSync, capped at max_payment_usdc per payment
+
+        Raises:
+            ValueError: If max_payment_usdc is not a non-negative finite number
 
         """
+        max_payment_usdc = self._config.max_payment_usdc
+        if not math.isfinite(max_payment_usdc) or max_payment_usdc < 0:
+            raise ValueError(
+                f"Invalid max_payment_usdc {max_payment_usdc!r}: must be a non-negative finite number"
+            )
+
         client = x402ClientSync()
+        # Enforced by x402 against the requirements the server returns (the ones actually signed).
+        # By default this also restricts payments to recognized default assets (e.g. USDC).
+        client.set_spend_controls({"max_amount_per_payment": max_payment_usdc})
+
+        wallet_networks = get_x402_networks(wallet_provider.get_network())
+
+        def payment_policy(version: int, requirements: list[Any]) -> list[Any]:
+            filtered = []
+            for requirement in requirements:
+                if requirement.network not in wallet_networks:
+                    continue
+                if (
+                    selected_payment_option is not None
+                    and not self._matches_selected_payment_option(
+                        version, requirement, selected_payment_option
+                    )
+                ):
+                    continue
+                filtered.append(requirement)
+            return filtered
+
+        client.register_policy(payment_policy)
         signer = wallet_provider.to_signer()
         register_exact_evm_client(client, EthAccountSigner(signer))
         return client
