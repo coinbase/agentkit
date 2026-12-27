@@ -50,6 +50,34 @@ const provider = x402ActionProvider(config);
 - **Payment Limits**: Enforces maximum payment amount per request (default: 1.0 USDC)
 - **Dynamic Registration Control**: Optional runtime service registration via agent
 
+### Optional payment veto
+
+Supply `beforeX402Payment` in the provider configuration to check each proposed
+payment on the direct and retry paths. The callback receives the request URL
+including query parameters, the method and a copy of the x402 context.
+Treat the challenge as untrusted. Avoid logging query parameters or challenge
+data. The initial request has already been sent when the hook runs.
+
+```typescript
+import { x402ActionProvider } from "@coinbase/agentkit";
+
+const resource = "https://api.example.com/report";
+const provider = x402ActionProvider({
+  registeredServices: [resource],
+  maxPaymentUsdc: 0.05,
+  beforeX402Payment: async ({ url, method, context }) => {
+    if (method !== "POST" || url !== resource || context.paymentRequired.resource?.url !== url) {
+      return { abort: true, reason: "Unexpected resource" };
+    }
+  },
+});
+```
+
+Return nothing to continue the usual x402 checks. Return an abort with a
+safe, user-visible reason or throw to stop payment. Set timeouts on any
+external checks. The hook does not inspect bodies or headers, replace buyer
+confirmation or raise the provider's spend limit.
+
 ## Actions
 
 ### Service Management Actions

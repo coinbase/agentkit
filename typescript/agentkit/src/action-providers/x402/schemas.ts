@@ -1,3 +1,4 @@
+import type { x402Client } from "@x402/fetch";
 import { z } from "zod";
 import { DEFAULT_FACILITATOR } from "./constants";
 
@@ -32,6 +33,17 @@ export interface X402Config {
    * Default: 1.0 (or X402_MAX_PAYMENT_USDC env var)
    */
   maxPaymentUsdc?: number;
+
+  /**
+   * Optional application veto for direct and retry payments. Receives a copy
+   * of the selected x402 context. Return nothing to continue normal checks.
+   * Returning an abort or throwing stops payment before the signer runs.
+   */
+  beforeX402Payment?: (request: {
+    url: string;
+    method: string;
+    context: Parameters<Parameters<x402Client["onBeforePaymentCreation"]>[0]>[0];
+  }) => Promise<void | { abort: true; reason: string }>;
 }
 
 /**

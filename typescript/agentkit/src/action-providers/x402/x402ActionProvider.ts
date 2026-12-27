@@ -43,6 +43,7 @@ interface ResolvedX402Config {
   allowDynamicServiceRegistration: boolean;
   registeredFacilitators: Record<string, string>;
   maxPaymentUsdc: number;
+  beforeX402Payment?: X402Config["beforeX402Payment"];
 }
 
 /**
@@ -61,6 +62,7 @@ export class X402ActionProvider extends ActionProvider<WalletProvider> {
   constructor(config: X402Config = {}) {
     super("x402", []);
     this.config = {
+      beforeX402Payment: config.beforeX402Payment,
       registeredServices: config.registeredServices ?? [],
       allowDynamicServiceRegistration:
         config.allowDynamicServiceRegistration ??
@@ -465,7 +467,13 @@ DO NOT use this action directly without first trying make_http_request!`,
       }
 
       // Create x402 client with appropriate signer and capture the authorization actually created
-      const client = await this.createX402Client(walletProvider, args.selectedPaymentOption);
+      const finalUrl = buildUrlWithParams(args.url, args.queryParams);
+      const method = args.method;
+      const client = await this.createX402Client(
+        walletProvider,
+        { url: finalUrl, method },
+        args.selectedPaymentOption,
+      );
       const paymentCapture: {
         created: {
           network: string;
@@ -519,9 +527,6 @@ DO NOT use this action directly without first trying make_http_request!`,
       });
       const fetchWithPayment = wrapFetchWithPayment(createNoRedirectFetch(), client);
 
-      // Build URL with query params and determine if body is allowed
-      const finalUrl = buildUrlWithParams(args.url, args.queryParams);
-      const method = args.method;
       const canHaveBody = ["POST", "PUT", "PATCH"].includes(method);
 
       // Build headers, adding Content-Type for JSON body
@@ -670,12 +675,11 @@ Unless specifically instructed otherwise, prefer the two-step approach with make
       }
 
       // Create x402 client with appropriate signer
-      const client = await this.createX402Client(walletProvider);
-      const fetchWithPayment = wrapFetchWithPayment(createNoRedirectFetch(), client);
-
-      // Build URL with query params and determine if body is allowed
       const finalUrl = buildUrlWithParams(args.url, args.queryParams);
       const method = args.method;
+      const client = await this.createX402Client(walletProvider, { url: finalUrl, method });
+      const fetchWithPayment = wrapFetchWithPayment(createNoRedirectFetch(), client);
+
       const canHaveBody = ["POST", "PUT", "PATCH"].includes(method);
 
       // Build headers, adding Content-Type for JSON body
@@ -960,10 +964,14 @@ These are the only services that can be called using make_http_request or make_h
    *
    * @param walletProvider - The wallet provider to configure the client for
    * @returns Configured x402Client, capped at maxPaymentUsdc per payment
+   * @param request - Request URL including query parameters and HTTP method
+   * @param request.url - URL after appending query parameters
+   * @param request.method - HTTP method
    * @param selectedPaymentOption - The approved payment option for a retry; omitted for direct payments
    */
   private async createX402Client(
     walletProvider: WalletProvider,
+    request: { url: string; method: string },
     selectedPaymentOption?: z.infer<typeof RetryWithX402Schema>["selectedPaymentOption"],
   ): Promise<x402Client> {
     const { maxPaymentUsdc } = this.config;
@@ -1017,6 +1025,23 @@ These are the only services that can be called using make_http_request or make_h
     } else if (walletProvider instanceof SvmWalletProvider) {
       const signer = await walletProvider.toSigner();
       registerExactSvmScheme(client, { signer });
+    }
+
+    const beforePayment = this.config.beforeX402Payment;
+    if (beforePayment !== undefined) {
+      client.onBeforePaymentCreation(async context => {
+        // Never let policy code mutate the SDK's selected terms or leak thrown errors.
+        try {
+          const decision = await beforePayment({ ...request, context: structuredClone(context) });
+          if (decision === undefined) return;
+          if (decision?.abort === true && typeof decision.reason === "string") {
+            return { abort: true as const, reason: decision.reason };
+          }
+        } catch {
+          // A failed policy check must stop the payment.
+        }
+        return { abort: true as const, reason: "Buyer policy check failed" };
+      });
     }
 
     return client;
