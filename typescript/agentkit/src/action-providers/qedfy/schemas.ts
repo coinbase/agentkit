@@ -38,8 +38,14 @@ export const QedfyPreflightCheckSchema = z
  * Configuration options for the QEDFY action provider.
  */
 export interface QedfyConfig {
-  /** Gateway base URL. Default: https://api.qedfy.com */
+  /** Base URL for free reads (status). Default: https://api.qedfy.com */
   apiUrl?: string;
+  /** Base URL for paid checks. Default: the QEDFY enclave, https://p8090.m357.opf-mainnet-rofl-35.rofl.app */
+  payUrl?: string;
+  /** Seconds a signed payment is re-sent (same signature, never re-signed) on 202/502/503/504 or a network error. Default: 90 */
+  paymentWaitSeconds?: number;
+  /** Delay between re-sends in milliseconds. Default: 5000 */
+  retryDelayMs?: number;
   /** Refuse any 402 offer above this many USDC atoms. Default and hard maximum: 250000 (0.25 USDC). */
   maxPriceAtoms?: bigint;
 }

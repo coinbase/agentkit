@@ -6,7 +6,7 @@ This directory contains the QEDFY action provider, which gives an agent a pre-ex
 
 ```
 qedfy/
-├── constants.ts                 # Gateway URL, Base/USDC/recipient pins, issuer key
+├── constants.ts                 # Endpoints, Base/USDC/recipient pins, issuer key
 ├── fixtures/                    # A real receipt issued on Base mainnet, used in tests
 ├── qedfyActionProvider.test.ts  # Tests for the provider
 ├── qedfyActionProvider.ts       # Main provider
@@ -25,9 +25,10 @@ qedfy/
 ## Safety
 
 - Before anything is signed, the 402 offer must name Base mainnet (`eip155:8453`), USDC, the QEDFY treasury as recipient, and a price of at most 0.25 USDC. Otherwise the action returns without paying.
-- The x402 client policy only allows signing that exact offer, and paid requests do not follow redirects.
+- Only that exact offer is signed (EIP-3009 `TransferWithAuthorization`), and paid requests do not follow redirects.
+- **Signed once, never twice.** Paid checks go directly to the QEDFY enclave. If the node answers 202 (settling), 502/503/504 or the connection drops, the same signed payment is re-sent for up to 90 seconds. A USDC nonce settles at most once, so a retry cannot charge twice.
 - The receipt must be signed by the pinned issuer key, name chain 8453, cover the exact request bytes, and name this wallet as payer and the paid amount. Only then can `safeToExecute` be `true`.
-- Fail-closed: BLOCK, an unverifiable receipt or any error returns `safeToExecute: false`. If the node fails after payment, the result says not to sign a new payment for that request.
+- Fail-closed: BLOCK, an unverifiable receipt or any error returns `safeToExecute: false`. If there is still no receipt, the result says the payment was signed once and that no new payment should be signed for that request.
 - Amounts are decimal strings converted to integer USDC atoms, with no floating point.
 
 ## Configuration
@@ -36,7 +37,8 @@ qedfy/
 import { qedfyActionProvider } from "@coinbase/agentkit";
 
 const provider = qedfyActionProvider({
-  apiUrl: "https://api.qedfy.com", // default
+  payUrl: "https://p8090.m357.opf-mainnet-rofl-35.rofl.app", // default: paid checks go to the enclave
+  apiUrl: "https://api.qedfy.com", // default: free status reads
   maxPriceAtoms: 250000n, // default and maximum (0.25 USDC)
 });
 ```

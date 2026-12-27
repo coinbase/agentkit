@@ -82,22 +82,27 @@ const makeReceipt = (
 const account = privateKeyToAccount(`0x${"11".repeat(32)}`);
 const mockWallet = {
   toSigner: () => account,
+  signTypedData: (td: Parameters<typeof account.signTypedData>[0]) => account.signTypedData(td),
   getAddress: () => account.address,
   getNetwork: () => ({ protocolFamily: "evm", networkId: "base-mainnet", chainId: "8453" }),
   readContract: jest.fn(),
 } as unknown as EvmWalletProvider;
 
 type Mode = "ok" | "badPayTo" | "badNetwork" | "expensive" | "rogueSigner" | "busy";
+type Step = 202 | 503 | "net";
 
 /**
  * Builds a fetch mock that behaves like the QEDFY gateway and enclave.
  *
  * @param mode - Behaviour of the mocked server
+ * @param script - Answers to return to the first paid requests (202, 503 or a network error) before the receipt
  * @returns The fetch mock and counters
  */
-function gateway(mode: Mode) {
-  const seen = { paid: 0 };
+function gateway(mode: Mode, script: Step[] = []) {
+  const seen = { paid: 0, sigs: new Set<string>(), urls: new Set<string>() };
+  const steps = [...script];
   const fetchMock = jest.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    seen.urls.add(String(_url));
     const req = new Request(_url as string, init);
     const body = await req.text();
     const sig = req.headers.get("payment-signature");
@@ -121,8 +126,27 @@ function gateway(mode: Mode) {
       });
     }
     seen.paid++;
-    if (mode === "busy") return new Response(JSON.stringify({ status: "Busy" }), { status: 503 });
+    seen.sigs.add(sig);
     const p = JSON.parse(Buffer.from(sig, "base64").toString());
+    // strict enclave format: exactly these top-level keys, lowercase payTo/asset, a payment identifier
+    expect(Object.keys(p).sort()).toEqual(["accepted", "extensions", "payload", "x402Version"]);
+    expect(p.accepted).toMatchObject({
+      scheme: "exact",
+      network: "eip155:8453",
+      amount: "250000",
+      payTo: SAFE.toLowerCase(),
+      asset: USDC.toLowerCase(),
+    });
+    expect(p.extensions["payment-identifier"].info.id).toBeTruthy();
+    const step = steps.shift();
+    if (step === "net") throw new TypeError("fetch failed");
+    if (step === 202)
+      return new Response(JSON.stringify({ status: "PAYMENT_PENDING_L2" }), { status: 202 });
+    if (step === 503 || mode === "busy")
+      return new Response(
+        JSON.stringify({ error: "ENCLAVE_UPSTREAM_UNAVAILABLE", charged: false }),
+        { status: 503 },
+      );
     const au = p.payload.authorization;
     const recovered = await recoverTypedDataAddress({
       domain: { name: "USD Coin", version: "2", chainId: 8453, verifyingContract: USDC },
@@ -233,7 +257,7 @@ describe("QEDFY receipt verification", () => {
 });
 
 describe("QedfyActionProvider", () => {
-  const provider = qedfyActionProvider();
+  const provider = qedfyActionProvider({ paymentWaitSeconds: 1, retryDelayMs: 10 });
   const realFetch = global.fetch;
   afterEach(() => {
     global.fetch = realFetch;
@@ -337,5 +361,50 @@ describe("QedfyActionProvider", () => {
     expect(out.safeToExecute).toBe(false);
     expect(out.paymentState).toBe("unknown");
     expect(out.error).toContain("Do not sign a new payment");
+  });
+
+  it("pays the enclave directly by default, not the gateway", async () => {
+    const { fetchMock, seen } = gateway("ok");
+    global.fetch = fetchMock as unknown as typeof fetch;
+    await provider.preflightCheck(mockWallet, {
+      reserveUsdc: "100000",
+      floorUsdc: "0",
+      payoutUsdc: "1",
+    });
+    expect([...seen.urls]).toEqual(["https://p8090.m357.opf-mainnet-rofl-35.rofl.app/v1/call"]);
+  });
+
+  it.each([[[503]], [[202]], [["net"]], [[503, 202]]] as Step[][][])(
+    "re-sends the SAME signed payment after %j and never signs a second one",
+    async script => {
+      const { fetchMock, seen } = gateway("ok", script);
+      global.fetch = fetchMock as unknown as typeof fetch;
+      const out = JSON.parse(
+        await provider.preflightCheck(mockWallet, {
+          reserveUsdc: "100000",
+          floorUsdc: "20000",
+          payoutUsdc: "50000",
+        }),
+      );
+      expect(out.verdict).toBe("ALLOW");
+      expect(out.safeToExecute).toBe(true);
+      expect(seen.sigs.size).toBe(1);
+    },
+  );
+
+  it("signs exactly once even when the node stays unavailable until the wait ends", async () => {
+    const { fetchMock, seen } = gateway("busy");
+    global.fetch = fetchMock as unknown as typeof fetch;
+    const out = JSON.parse(
+      await provider.preflightCheck(mockWallet, {
+        reserveUsdc: "100000",
+        floorUsdc: "0",
+        payoutUsdc: "1",
+      }),
+    );
+    expect(out.safeToExecute).toBe(false);
+    expect(out.error).toContain("signed once and not re-signed");
+    expect(seen.paid).toBeGreaterThan(1);
+    expect(seen.sigs.size).toBe(1);
   });
 });

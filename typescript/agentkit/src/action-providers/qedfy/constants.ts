@@ -1,5 +1,11 @@
-/** Default QEDFY gateway (x402 v2 on Base mainnet). */
+/** Default QEDFY gateway, used for free reads (status). */
 export const QEDFY_API_URL = "https://api.qedfy.com";
+
+/** Default endpoint for paid checks: the QEDFY TDX enclave itself (x402 v2 on Base mainnet). */
+export const QEDFY_NODE_URL = "https://p8090.m357.opf-mainnet-rofl-35.rofl.app";
+
+/** How long a signed payment is re-sent (never re-signed) while the node is settling or briefly unavailable. */
+export const QEDFY_PAYMENT_WAIT_SECONDS = 90;
 
 /** CAIP-2 network id of Base mainnet, the only network QEDFY accepts payment on. */
 export const QEDFY_NETWORK = "eip155:8453";
