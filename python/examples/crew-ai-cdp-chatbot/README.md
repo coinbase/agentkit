@@ -33,6 +33,9 @@ make install
 
 ## Run the Chatbot
 
+To try the wallet balance tool without credentials, run `uv run --locked python -m unittest test_chatbot`.
+The test runs CrewAI with a scripted model and a mock wallet. It makes no transactions.
+
 Rename `.env.local` to `.env` and set:
 
 - `CDP_API_KEY_ID`

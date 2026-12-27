@@ -4,7 +4,7 @@ import os
 import sys
 import time
 
-from crewai import Agent, Crew, Task
+from crewai import Agent, BaseLLM, Crew, Task
 from dotenv import load_dotenv
 
 from coinbase_agentkit import (
@@ -24,20 +24,8 @@ from coinbase_agentkit import (
 from coinbase_agentkit_crewai import get_crewai_tools
 
 
-def initialize_agent(config: CdpEvmWalletProviderConfig) -> tuple[Agent, CdpEvmWalletProvider]:
+def initialize_agent(wallet_provider: CdpEvmWalletProvider, llm: str | BaseLLM) -> Agent:
     """Initialize a CrewAI agent with CDP AgentKit tools."""
-    wallet_provider = CdpEvmWalletProvider(
-        CdpEvmWalletProviderConfig(
-            api_key_id=config.api_key_id,
-            api_key_secret=config.api_key_secret,
-            wallet_secret=config.wallet_secret,
-            network_id=config.network_id,
-            address=config.address,
-            idempotency_key=config.idempotency_key,
-            rpc_url=config.rpc_url,
-        )
-    )
-
     agentkit = AgentKit(
         AgentKitConfig(
             wallet_provider=wallet_provider,
@@ -51,7 +39,7 @@ def initialize_agent(config: CdpEvmWalletProviderConfig) -> tuple[Agent, CdpEvmW
                 x402_action_provider(
                     X402Config(
                         registered_services=["https://www.x402.org/protected"]
-                        if config.network_id == "base-sepolia"
+                        if wallet_provider.get_network().network_id == "base-sepolia"
                         else [],
                         allow_dynamic_service_registration=False,
                         max_payment_usdc=1.0,
@@ -66,7 +54,7 @@ def initialize_agent(config: CdpEvmWalletProviderConfig) -> tuple[Agent, CdpEvmW
 
     tools = get_crewai_tools(agentkit)
 
-    agent = Agent(
+    return Agent(
         role="CDP Agent",
         goal="Help users interact onchain with Coinbase Developer Platform AgentKit tools.",
         backstory=(
@@ -76,13 +64,11 @@ def initialize_agent(config: CdpEvmWalletProviderConfig) -> tuple[Agent, CdpEvmW
             "completed with the available tools, say so and point the user to "
             "docs.cdp.coinbase.com."
         ),
-        llm=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+        llm=llm,
         tools=tools,
         verbose=True,
         allow_delegation=False,
     )
-
-    return agent, wallet_provider
 
 
 def setup() -> Agent:
@@ -112,7 +98,8 @@ def setup() -> Agent:
         rpc_url=os.getenv("RPC_URL"),
     )
 
-    agent, wallet_provider = initialize_agent(config)
+    wallet_provider = CdpEvmWalletProvider(config)
+    agent = initialize_agent(wallet_provider, os.getenv("OPENAI_MODEL", "gpt-4o-mini"))
 
     new_wallet_data = {
         "address": wallet_provider.get_address(),

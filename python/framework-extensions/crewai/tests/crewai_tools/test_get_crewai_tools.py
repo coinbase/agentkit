@@ -1,5 +1,8 @@
 """Tests for CrewAI tools conversion."""
 
+import asyncio
+
+import pytest
 from crewai.tools import BaseTool
 
 from coinbase_agentkit import AgentKit
@@ -61,3 +64,20 @@ def test_tool_invocation(agent_kit: AgentKit) -> None:
     result = add_tool.run(a=5, b=3)
 
     assert result == "Addition result: 5 + 3 = 8"
+
+
+def test_async_tool_invocation(agent_kit: AgentKit) -> None:
+    """CrewAI's async entry point should return the same action result."""
+    tools = get_crewai_tools(agent_kit)
+    add_tool = next(tool for tool in tools if tool.name == "MockActionProvider_add_numbers")
+
+    assert asyncio.run(add_tool.arun(a=5, b=3)) == "Addition result: 5 + 3 = 8"
+
+
+def test_invalid_arguments_are_rejected(agent_kit: AgentKit) -> None:
+    """Reject incomplete arguments before invoking the action."""
+    tools = get_crewai_tools(agent_kit)
+    add_tool = next(tool for tool in tools if tool.name == "MockActionProvider_add_numbers")
+
+    with pytest.raises(ValueError, match="Field required"):
+        add_tool.run(a=5)

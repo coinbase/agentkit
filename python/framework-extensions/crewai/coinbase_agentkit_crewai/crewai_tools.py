@@ -1,5 +1,6 @@
 """Formatting AgentKit actions as CrewAI tools."""
 
+import asyncio
 from typing import Any
 
 import nest_asyncio
@@ -39,6 +40,10 @@ class AgentKitCrewAITool(BaseTool):
     def _run(self, **kwargs: Any) -> str:
         """Execute the wrapped AgentKit action."""
         return str(self.action.invoke(kwargs))
+
+    async def _arun(self, **kwargs: Any) -> str:
+        """Run the synchronous AgentKit action without blocking CrewAI's event loop."""
+        return await asyncio.to_thread(self._run, **kwargs)
 
 
 def get_crewai_tools(agent_kit: AgentKit) -> list[AgentKitCrewAITool]:
