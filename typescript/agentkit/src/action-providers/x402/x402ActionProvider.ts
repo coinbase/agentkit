@@ -15,6 +15,7 @@ import {
 import { EvmWalletProvider, WalletProvider, SvmWalletProvider } from "../../wallet-providers";
 import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
+import { UptoEvmScheme } from "@x402/evm/upto/client";
 import { registerExactSvmScheme } from "@x402/svm/exact/client";
 import {
   getX402Networks,
@@ -43,6 +44,7 @@ interface ResolvedX402Config {
   allowDynamicServiceRegistration: boolean;
   registeredFacilitators: Record<string, string>;
   maxPaymentUsdc: number;
+  allowUptoScheme: boolean;
 }
 
 /**
@@ -68,6 +70,7 @@ export class X402ActionProvider extends ActionProvider<WalletProvider> {
       registeredFacilitators: config.registeredFacilitators ?? {},
       maxPaymentUsdc:
         config.maxPaymentUsdc ?? parseFloat(process.env.X402_MAX_PAYMENT_USDC ?? "1.0"),
+      allowUptoScheme: config.allowUptoScheme ?? process.env.X402_ALLOW_UPTO_SCHEME === "true",
     };
     this.registeredServices = new Set(this.config.registeredServices);
   }
@@ -135,12 +138,15 @@ export class X402ActionProvider extends ActionProvider<WalletProvider> {
         filteredResources = filterByKeyword(filteredResources, args.keyword);
       }
 
+      const allowUpto = this.isUptoEnabledForWallet(walletProvider);
+
       // Apply price filter
       filteredResources = await filterByMaxPrice(
         filteredResources,
         args.maxUsdcPrice,
         walletProvider,
         walletNetworks,
+        allowUpto,
       );
 
       // Format simplified output
@@ -148,6 +154,7 @@ export class X402ActionProvider extends ActionProvider<WalletProvider> {
         filteredResources,
         walletNetworks,
         walletProvider,
+        allowUpto,
       );
 
       return JSON.stringify(
@@ -286,8 +293,9 @@ If you receive a 402 Payment Required response, use retry_http_request_with_x402
         acceptsArray = (paymentData.accepts as typeof acceptsArray) ?? [];
       }
 
-      // Filter to USDC-only payment options
-      const usdcOptions = filterUsdcPaymentOptions(acceptsArray, walletProvider);
+      // Filter to USDC-only payment options (and allowed payment schemes)
+      const allowUpto = this.isUptoEnabledForWallet(walletProvider);
+      const usdcOptions = filterUsdcPaymentOptions(acceptsArray, walletProvider, allowUpto);
       const availableNetworks = usdcOptions.map(option => option.network);
       const hasMatchingNetwork = availableNetworks.some((net: string) =>
         walletNetworks.includes(net),
@@ -295,6 +303,28 @@ If you receive a 402 Payment Required response, use retry_http_request_with_x402
 
       // Check if no USDC options available
       if (usdcOptions.length === 0) {
+        const hasBlockedUptoUsdcOption =
+          !allowUpto &&
+          acceptsArray.some(
+            option => option.scheme === "upto" && isUsdcAsset(option.asset, walletProvider),
+          );
+        if (hasBlockedUptoUsdcOption) {
+          return JSON.stringify(
+            {
+              error: true,
+              message: this.config.allowUptoScheme
+                ? "Upto payment scheme is not supported for this wallet"
+                : "Upto payment scheme is disabled",
+              details: this.config.allowUptoScheme
+                ? "This service only offers upto USDC payments, which is currently only supported on EVM wallets."
+                : "This service only offers upto USDC payments, and this agent is configured to allow fixed-price (exact) x402 payments only.",
+              originalOptions: acceptsArray,
+            },
+            null,
+            2,
+          );
+        }
+
         return JSON.stringify(
           {
             error: true,
@@ -321,6 +351,7 @@ If you receive a 402 Payment Required response, use retry_http_request_with_x402
                 asset: option.asset,
                 maxAmountRequired: option.maxAmountRequired ?? option.amount ?? "0",
                 network: option.network,
+                scheme: option.scheme,
               },
               walletProvider,
             ),
@@ -391,6 +422,25 @@ DO NOT use this action directly without first trying make_http_request!`,
             message: "Service not registered",
             details: `The service URL "${args.url}" is not registered. Only pre-registered services can be called.`,
             registeredServices: Array.from(this.registeredServices),
+          },
+          null,
+          2,
+        );
+      }
+
+      if (
+        args.selectedPaymentOption.scheme === "upto" &&
+        !this.isUptoEnabledForWallet(walletProvider)
+      ) {
+        return JSON.stringify(
+          {
+            error: true,
+            message: this.config.allowUptoScheme
+              ? "Upto payment scheme is not supported for this wallet"
+              : "Upto payment scheme is disabled",
+            details: this.config.allowUptoScheme
+              ? "The upto payment scheme is currently only supported on EVM wallets."
+              : "This agent is configured to allow fixed-price (exact) x402 payments only.",
           },
           null,
           2,
@@ -478,13 +528,41 @@ DO NOT use this action directly without first trying make_http_request!`,
         const x402Version = context.paymentRequired.x402Version;
         const req = context.selectedRequirements;
         const reqAmount = this.getRequirementAmount(x402Version, req);
-        const authPayload = (
+        const rawPayload = (
           context.paymentPayload as {
-            payload?: { authorization?: { value?: unknown; to?: unknown } };
+            payload?: {
+              authorization?: { value?: unknown; to?: unknown };
+              permit2Authorization?: {
+                permitted?: { token?: unknown; amount?: unknown };
+                witness?: { to?: unknown };
+              };
+            };
           }
-        )?.payload?.authorization;
-        const signedAmount = typeof authPayload?.value === "string" ? authPayload.value : reqAmount;
-        const signedPayTo = typeof authPayload?.to === "string" ? authPayload.to : req.payTo;
+        )?.payload;
+        const authPayload = rawPayload?.authorization;
+        const permit2Payload = rawPayload?.permit2Authorization;
+        const signedAmount =
+          typeof authPayload?.value === "string"
+            ? authPayload.value
+            : permit2Payload !== undefined
+              ? typeof permit2Payload.permitted?.amount === "string"
+                ? permit2Payload.permitted.amount
+                : undefined
+              : reqAmount;
+        const signedPayTo =
+          typeof authPayload?.to === "string"
+            ? authPayload.to
+            : permit2Payload !== undefined
+              ? typeof permit2Payload.witness?.to === "string"
+                ? permit2Payload.witness.to
+                : undefined
+              : req.payTo;
+        const signedAsset =
+          permit2Payload !== undefined
+            ? typeof permit2Payload.permitted?.token === "string"
+              ? permit2Payload.permitted.token
+              : undefined
+            : req.asset;
         const reqMatches = this.matchesSelectedPaymentOption(
           x402Version,
           req,
@@ -492,9 +570,15 @@ DO NOT use this action directly without first trying make_http_request!`,
         );
         // EVM addresses are case-insensitive; other formats (e.g. base58 SVM) must match exactly.
         const signedPayToMatches =
-          isAddress(signedPayTo, { strict: false }) && isAddress(req.payTo, { strict: false })
+          signedPayTo !== undefined &&
+          (isAddress(signedPayTo, { strict: false }) && isAddress(req.payTo, { strict: false })
             ? getAddress(signedPayTo) === getAddress(req.payTo)
-            : signedPayTo === req.payTo;
+            : signedPayTo === req.payTo);
+        const signedAssetMatches =
+          signedAsset !== undefined &&
+          (isAddress(signedAsset, { strict: false }) && isAddress(req.asset, { strict: false })
+            ? getAddress(signedAsset) === getAddress(req.asset)
+            : signedAsset === req.asset);
 
         const authMatches =
           signedAmount !== undefined &&
@@ -502,7 +586,8 @@ DO NOT use this action directly without first trying make_http_request!`,
           /^\d+$/.test(signedAmount) &&
           /^\d+$/.test(reqAmount) &&
           BigInt(signedAmount) === BigInt(reqAmount) &&
-          signedPayToMatches;
+          signedPayToMatches &&
+          signedAssetMatches;
 
         const matchesSelection = reqMatches && authMatches;
         paymentCapture.created = {
@@ -981,6 +1066,16 @@ These are the only services that can be called using make_http_request or make_h
   }
 
   /**
+   * Returns whether the `upto` payment scheme is enabled and supported for the given wallet provider.
+   *
+   * @param walletProvider - The wallet provider to check
+   * @returns True if `allowUptoScheme` is enabled and the wallet is an EVM wallet
+   */
+  private isUptoEnabledForWallet(walletProvider: WalletProvider): boolean {
+    return this.config.allowUptoScheme && walletProvider instanceof EvmWalletProvider;
+  }
+
+  /**
    * Creates an x402 client configured for the given wallet provider.
    *
    * @param walletProvider - The wallet provider to configure the client for
@@ -1004,9 +1099,13 @@ These are the only services that can be called using make_http_request or make_h
     client.setSpendControls({ maxAmountPerPayment: maxPaymentUsdc });
 
     const walletNetworks = getX402Networks(walletProvider.getNetwork());
+    const allowUpto = this.isUptoEnabledForWallet(walletProvider);
     client.registerPolicy((x402Version, paymentRequirements) =>
       paymentRequirements.filter(paymentRequirement => {
         if (!walletNetworks.includes(paymentRequirement.network)) {
+          return false;
+        }
+        if (!allowUpto && paymentRequirement.scheme === "upto") {
           return false;
         }
         if (!selectedPaymentOption) {
@@ -1039,6 +1138,9 @@ These are the only services that can be called using make_http_request or make_h
           }),
       };
       registerExactEvmScheme(client, { signer });
+      if (allowUpto) {
+        client.register("eip155:*", new UptoEvmScheme(signer));
+      }
     } else if (walletProvider instanceof SvmWalletProvider) {
       const signer = await walletProvider.toSigner();
       registerExactSvmScheme(client, { signer });
