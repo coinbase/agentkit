@@ -647,6 +647,35 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Valid8</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>valid8_precheck_counterparty</code></td>
+    <td width="768">Asks Valid8 for a pre-settlement counterparty decision for an https merchant endpoint and a Base payment recipient.</td>
+</tr>
+<tr>
+    <td width="200"><code>valid8_authorize_intent</code></td>
+    <td width="768">Asks Valid8 to authorize a payment intent and returns a signed Ed25519 liability artifact with an ALLOW, HOLD, or DENY decision when the paid call returns a result.</td>
+</tr>
+<tr>
+    <td width="200"><code>valid8_verify_proof</code></td>
+    <td width="768">Verifies a Valid8 signed liability artifact, an EIP-712 ClearancePass, or a valid8.quorum.v1 witness bundle.</td>
+</tr>
+<tr>
+    <td width="200"><code>valid8_list_witnesses</code></td>
+    <td width="768">Reads the live Valid8 witness directory for valid8.quorum.v1, including the live threshold and active witness public keys.</td>
+</tr>
+<tr>
+    <td width="200"><code>valid8_get_quorum_bundle</code></td>
+    <td width="768">Reads a valid8.quorum.v1 witness bundle by decision id.</td>
+</tr>
+<tr>
+    <td width="200"><code>valid8_get_signing_keys</code></td>
+    <td width="768">Reads the Valid8 Ed25519 public signing keys and the published clearance intent-binding policy.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Vaultsfyi</strong></summary>
 <table width="100%">
 <tr>
