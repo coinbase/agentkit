@@ -110,7 +110,7 @@ describe("Valid8ActionProvider", () => {
       expect(parsed.evidenceRoot).toBe("0xroot");
     });
 
-    it("returns payment_required with payment options from the header on 402", async () => {
+    it("returns payment_required with payment options and endpoint from the header on 402", async () => {
       const requirement = {
         scheme: "exact",
         network: "eip155:8453",
@@ -118,12 +118,17 @@ describe("Valid8ActionProvider", () => {
         amount: "1000",
         payTo: PAY_TO,
       };
+      const endpointUrl = `${BASE_URL}/api/x402/precheck/counterparty`;
       fetchMock.mockResolvedValue(
         createMockResponse({
           status: 402,
           data: {},
           headers: {
-            "PAYMENT-REQUIRED": encodeHeader({ x402Version: 2, accepts: [requirement] }),
+            "PAYMENT-REQUIRED": encodeHeader({
+              x402Version: 2,
+              resource: { url: endpointUrl, description: "Valid8 precheck" },
+              accepts: [requirement],
+            }),
           },
         }),
       );
@@ -133,14 +138,17 @@ describe("Valid8ActionProvider", () => {
       expect(parsed.status).toBe("payment_required");
       expect(parsed.httpStatus).toBe(402);
       expect(parsed.paymentOptions).toEqual([requirement]);
+      expect(parsed.endpoint).toBe(endpointUrl);
       expect(parsed.message).toContain("x402");
     });
 
-    it("returns payment_required with payment options from the body when the header is absent", async () => {
+    it("returns payment_required with payment options and endpoint from the body when the header is absent", async () => {
+      const endpointUrl = `${BASE_URL}/api/x402/precheck/counterparty`;
       fetchMock.mockResolvedValue(
         createMockResponse({
           status: 402,
           data: {
+            resource: { url: endpointUrl, description: "Valid8 precheck" },
             accepts: [
               {
                 scheme: "exact",
@@ -157,6 +165,7 @@ describe("Valid8ActionProvider", () => {
       const result = await provider.precheckCounterparty(validPrecheckArgs);
       const parsed = JSON.parse(result);
       expect(parsed.status).toBe("payment_required");
+      expect(parsed.endpoint).toBe(endpointUrl);
       expect(parsed.paymentOptions).toEqual([
         {
           scheme: "exact",
@@ -223,7 +232,8 @@ describe("Valid8ActionProvider", () => {
       });
     });
 
-    it("returns payment_required on 402", async () => {
+    it("returns payment_required on 402 with the endpoint from an object resource", async () => {
+      const endpointUrl = `${BASE_URL}/api/x402/authorize-intent`;
       fetchMock.mockResolvedValue(
         createMockResponse({
           status: 402,
@@ -231,6 +241,7 @@ describe("Valid8ActionProvider", () => {
           headers: {
             "payment-required": encodeHeader({
               x402Version: 2,
+              resource: { url: endpointUrl, description: "Valid8 authorize intent" },
               accepts: [
                 {
                   scheme: "exact",
@@ -248,6 +259,7 @@ describe("Valid8ActionProvider", () => {
       const result = await provider.authorizeIntent(validAuthorizeArgs);
       const parsed = JSON.parse(result);
       expect(parsed.status).toBe("payment_required");
+      expect(parsed.endpoint).toBe(endpointUrl);
       expect(parsed.paymentOptions).toEqual([
         {
           scheme: "exact",
@@ -376,6 +388,25 @@ describe("Valid8ActionProvider", () => {
       expect(result).not.toContain("gold");
       expect(result).not.toContain("locked");
     });
+
+    it("returns an unexpected_response error when a 200 body is an array or a string", async () => {
+      fetchMock.mockResolvedValueOnce(createMockResponse({ status: 200, data: [] }));
+      const arrayResult = await provider.listWitnesses({});
+      const arrayParsed = JSON.parse(arrayResult);
+      expect(arrayParsed).toEqual({
+        status: "error",
+        error: "unexpected_response",
+        httpStatus: 200,
+        message: "Valid8 returned an unexpected response.",
+      });
+
+      fetchMock.mockResolvedValueOnce(createMockResponse({ status: 200, text: '"not an object"' }));
+      const stringResult = await provider.listWitnesses({});
+      const stringParsed = JSON.parse(stringResult);
+      expect(stringParsed.status).toBe("error");
+      expect(stringParsed.error).toBe("unexpected_response");
+      expect(stringParsed.httpStatus).toBe(200);
+    });
   });
 
   describe("getQuorumBundle", () => {
@@ -467,6 +498,21 @@ describe("Valid8ActionProvider", () => {
   });
 
   describe("failure handling", () => {
+    it("returns response_too_large when the content-length header exceeds the cap", async () => {
+      fetchMock.mockResolvedValue(
+        createMockResponse({
+          status: 200,
+          data: { decision: "allow" },
+          headers: { "content-length": "1000001" },
+        }),
+      );
+
+      const result = await provider.precheckCounterparty(validPrecheckArgs);
+      const parsed = JSON.parse(result);
+      expect(parsed.status).toBe("error");
+      expect(parsed.error).toBe("response_too_large");
+    });
+
     it("returns a structured timeout error when the abort path triggers", async () => {
       jest.useFakeTimers();
       fetchMock.mockImplementation(
@@ -540,6 +586,21 @@ describe("Valid8ActionProvider", () => {
       const parsed = JSON.parse(result);
       expect(parsed.decision).toBe("allow");
       expect(parsed.subjectHash).toHaveLength(500);
+    });
+
+    it("handles a __proto__ key without changing Object.prototype", async () => {
+      fetchMock.mockResolvedValue(
+        createMockResponse({
+          status: 200,
+          text: '{"__proto__":{"polluted":true},"decision":"allow"}',
+        }),
+      );
+
+      const result = await provider.precheckCounterparty(validPrecheckArgs);
+      const parsed = JSON.parse(result);
+      expect(parsed.decision).toBe("allow");
+      expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+      expect((Object.prototype as Record<string, unknown>).polluted).toBeUndefined();
     });
 
     it("truncates oversized output", () => {

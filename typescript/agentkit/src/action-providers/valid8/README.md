@@ -49,7 +49,7 @@ The Valid8 provider sits beside the x402 action provider. Compose them through a
 
 ## Paid and Free Endpoints
 
-The `precheck_counterparty` and `authorize_intent` endpoints are paid per call over x402. This provider never pays and never signs. When the endpoint requires payment, the action returns a `payment_required` result with the decoded payment options. To obtain the paid result, the developer can register the Valid8 URL in `x402ActionProvider` `registeredServices` and call it with `make_http_request` and `retry_http_request_with_x402`.
+The `valid8_precheck_counterparty` and `valid8_authorize_intent` endpoints are paid per call over x402. This provider never pays and never signs. When the endpoint requires payment, the action returns a `payment_required` result with the decoded payment options. To obtain the paid result, the developer can register the Valid8 URL in `x402ActionProvider` `registeredServices` and call it with `make_http_request` and `retry_http_request_with_x402`.
 
 The verification actions (`valid8_verify_proof`, `valid8_list_witnesses`, `valid8_get_quorum_bundle`, and `valid8_get_signing_keys`) are free.
 

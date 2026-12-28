@@ -123,7 +123,15 @@ const keyDocumentToAgent = (result: Valid8FetchResult): unknown => {
   }
 
   if (result.status === 200) {
-    return result.json;
+    if (isRecord(result.json)) {
+      return result.json;
+    }
+    return {
+      status: "error",
+      error: "unexpected_response",
+      httpStatus: 200,
+      message: "Valid8 returned an unexpected response.",
+    };
   }
 
   return {
@@ -386,7 +394,16 @@ Important notes:
         return toAgentJson(fetchErrorToAgent(result.error));
       }
 
-      if (result.status === 200 && isRecord(result.json)) {
+      if (result.status === 200) {
+        if (!isRecord(result.json)) {
+          return toAgentJson({
+            status: "error",
+            error: "unexpected_response",
+            httpStatus: 200,
+            message: "Valid8 returned an unexpected response.",
+          });
+        }
+
         const data = result.json;
         const witnesses = Array.isArray(data.witnesses) ? data.witnesses : [];
         return toAgentJson({

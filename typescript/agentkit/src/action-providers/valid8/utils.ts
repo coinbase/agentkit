@@ -102,7 +102,7 @@ const sanitizeValue = (value: unknown, depth: number): unknown => {
       return "[max depth reached]";
     }
 
-    const result: Record<string, unknown> = {};
+    const result = Object.create(null) as Record<string, unknown>;
     for (const key of Object.keys(value).slice(0, VALID8_MAX_OBJECT_KEYS)) {
       if (VALID8_DROPPED_KEYS.includes(key.toLowerCase())) {
         continue;
@@ -171,6 +171,22 @@ export const decodePaymentRequired = (
 };
 
 /**
+ * Reads the endpoint URL from a resource value
+ *
+ * @param resource - The resource value from a header or body
+ * @returns The endpoint URL when present, or null
+ */
+const resourceToEndpoint = (resource: unknown): string | null => {
+  if (typeof resource === "string") {
+    return resource;
+  }
+  if (isRecord(resource) && typeof resource.url === "string") {
+    return resource.url;
+  }
+  return null;
+};
+
+/**
  * Builds a structured result for a paid endpoint response
  *
  * @param status - The HTTP status code
@@ -200,8 +216,8 @@ export const summarizePaymentRequired = (
     }));
 
   const endpoint =
-    (decodedHeader && typeof decodedHeader.resource === "string" ? decodedHeader.resource : null) ??
-    (isRecord(body) && typeof body.resource === "string" ? body.resource : null);
+    resourceToEndpoint(decodedHeader?.resource) ??
+    resourceToEndpoint(isRecord(body) ? body.resource : null);
 
   const summary = {
     status: "payment_required",
@@ -213,6 +229,43 @@ export const summarizePaymentRequired = (
   };
 
   return sanitizeForAgent(summary) as Record<string, unknown>;
+};
+
+/**
+ * Reads a response body with streaming while enforcing the body size cap
+ *
+ * @param response - The fetch response
+ * @returns The body text, or null when the body exceeds the cap
+ */
+const readBodyWithCap = async (response: Response): Promise<string | null> => {
+  const body = response.body;
+  if (body && typeof body.getReader === "function") {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    let text = "";
+    let chunk = await reader.read();
+    while (!chunk.done) {
+      const value = chunk.value;
+      if (value) {
+        bytes += value.byteLength;
+        if (bytes > VALID8_MAX_BODY_CHARS) {
+          await reader.cancel().catch(() => undefined);
+          return null;
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      chunk = await reader.read();
+    }
+    text += decoder.decode();
+    return text;
+  }
+
+  const text = await response.text();
+  if (typeof text !== "string" || text.length > VALID8_MAX_BODY_CHARS) {
+    return null;
+  }
+  return text;
 };
 
 /**
@@ -256,13 +309,16 @@ export const fetchValid8Json = async (
     const ok = Boolean(response.ok);
     const headerValue = response.headers?.get?.("payment-required") ?? null;
     const paymentRequired = decodePaymentRequired(headerValue);
-    const text = await response.text();
+    const contentLengthHeader = response.headers?.get?.("content-length") ?? null;
+    const contentLength = contentLengthHeader !== null ? Number(contentLengthHeader) : NaN;
 
-    if (typeof text !== "string") {
-      return { status, ok: false, json: null, paymentRequired, error: "invalid_json" };
+    if (Number.isFinite(contentLength) && contentLength > VALID8_MAX_BODY_CHARS) {
+      return { status, ok: false, json: null, paymentRequired, error: "response_too_large" };
     }
 
-    if (text.length > VALID8_MAX_BODY_CHARS) {
+    const text = await readBodyWithCap(response);
+
+    if (text === null) {
       return { status, ok: false, json: null, paymentRequired, error: "response_too_large" };
     }
 
