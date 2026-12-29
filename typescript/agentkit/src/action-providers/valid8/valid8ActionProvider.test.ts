@@ -513,6 +513,22 @@ describe("Valid8ActionProvider", () => {
       expect(parsed.error).toBe("response_too_large");
     });
 
+    it("cancels the response body when the content-length header exceeds the cap", async () => {
+      const cancel = jest.fn().mockResolvedValue(undefined);
+      const response = createMockResponse({
+        status: 200,
+        data: { decision: "allow" },
+        headers: { "content-length": "1000001" },
+      });
+      (response as unknown as { body: { cancel: jest.Mock } }).body = { cancel };
+      fetchMock.mockResolvedValue(response);
+
+      const result = await provider.precheckCounterparty(validPrecheckArgs);
+      const parsed = JSON.parse(result);
+      expect(parsed.error).toBe("response_too_large");
+      expect(cancel).toHaveBeenCalledTimes(1);
+    });
+
     it("returns a structured timeout error when the abort path triggers", async () => {
       jest.useFakeTimers();
       fetchMock.mockImplementation(

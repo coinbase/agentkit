@@ -244,21 +244,29 @@ const readBodyWithCap = async (response: Response): Promise<string | null> => {
     const decoder = new TextDecoder();
     let bytes = 0;
     let text = "";
-    let chunk = await reader.read();
-    while (!chunk.done) {
-      const value = chunk.value;
-      if (value) {
-        bytes += value.byteLength;
-        if (bytes > VALID8_MAX_BODY_CHARS) {
-          await reader.cancel().catch(() => undefined);
-          return null;
+    try {
+      let chunk = await reader.read();
+      while (!chunk.done) {
+        const value = chunk.value;
+        if (value) {
+          bytes += value.byteLength;
+          if (bytes > VALID8_MAX_BODY_CHARS) {
+            await reader.cancel().catch(() => undefined);
+            return null;
+          }
+          text += decoder.decode(value, { stream: true });
         }
-        text += decoder.decode(value, { stream: true });
+        chunk = await reader.read();
       }
-      chunk = await reader.read();
+      text += decoder.decode();
+      return text;
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore release errors
+      }
     }
-    text += decoder.decode();
-    return text;
   }
 
   const text = await response.text();
@@ -313,6 +321,13 @@ export const fetchValid8Json = async (
     const contentLength = contentLengthHeader !== null ? Number(contentLengthHeader) : NaN;
 
     if (Number.isFinite(contentLength) && contentLength > VALID8_MAX_BODY_CHARS) {
+      if (response.body) {
+        try {
+          await response.body.cancel();
+        } catch {
+          // Ignore cancel errors
+        }
+      }
       return { status, ok: false, json: null, paymentRequired, error: "response_too_large" };
     }
 
