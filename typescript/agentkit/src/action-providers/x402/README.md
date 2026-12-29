@@ -69,25 +69,6 @@ const provider = x402ActionProvider({
 });
 ```
 
-Example (optional, third-party): ask [x402 Endpoint Spot-Check](https://github.com/withgrokbot/x402-spotcheck), a
-service not affiliated with AgentKit, about the endpoint before paying. It probes the endpoint without paying it.
-This example blocks unless the verdict is `pay`, and lets the payment proceed if Spot-Check doesn't return a verdict.
-
-```typescript
-const SPOT_CHECK = "https://verified-catalog-lookup.withgrokbot.workers.dev/v1/products/endpoint-spot-check";
-
-const provider = x402ActionProvider({
-  prePaymentCheck: async ({ url, method }) => {
-    const probe = method === "POST" ? "POST" : "GET";
-    const query = new URLSearchParams({ url, method: probe, ref: "via-agentkit" });
-    const res = await fetch(`${SPOT_CHECK}?${query}`).catch(() => null);
-    if (res?.status !== 200) return { allow: true }; // no verdict: fail open
-    const { verdict, reason } = await res.json();
-    return verdict === "pay" ? { allow: true } : { allow: false, reason: `Spot-Check ${verdict}: ${reason}` };
-  },
-});
-```
-
 ## Actions
 
 ### Service Management Actions
