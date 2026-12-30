@@ -35,7 +35,7 @@ Reads (resolve, get and check) work from any EVM network. They read Ethereum mai
 
 ## Notes
 
-- Registered names are wrapped ERC-1155 tokens. Registration checks first that the wallet can receive them.
+- Registered names are ERC-721 tokens owned by the wallet. The owner can wrap a name into an ERC-1155 with onchain card art at [asinames.xyz](https://asinames.xyz).
 - Primary names are user-chosen strings, so they are sanitized before being returned to the agent.
 - Names with any other suffix (such as `.eth`) are refused, never converted.
 - `.asi` is not an ICANN top-level domain.

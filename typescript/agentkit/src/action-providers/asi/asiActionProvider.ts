@@ -8,7 +8,6 @@ import {
   namehash,
   toCoinType,
   toHex,
-  zeroAddress,
   type Hex,
   type PublicClient,
 } from "viem";
@@ -23,17 +22,13 @@ import { sanitizeOnchainMetadata } from "../../utils";
 import {
   ASI_CONTROLLER_ABI,
   ASI_DEFAULT_REVERSE_REGISTRAR,
-  ASI_NAME_WRAPPER,
   ASI_PUBLIC_RESOLVER,
   ASI_REGISTRAR_CONTROLLER,
   ASI_RESOLVER_ABI,
   ASI_REVERSE_REGISTRAR_ABI,
   ASI_UNIVERSAL_RESOLVER,
-  ASI_WRAPPED_REGISTRAR,
-  ASI_WRAPPED_REGISTRAR_ABI,
   COIN_TYPE_DEFAULT_EVM,
   DEFAULT_MAINNET_RPC_URL,
-  ERC1155_RECEIVER_ABI,
   ETH_PRICE_BUFFER_PERCENT,
   SECONDS_PER_YEAR,
 } from "./constants";
@@ -59,8 +54,6 @@ export interface AsiActionProviderConfig {
    */
   pollIntervalMs?: number;
 }
-
-const ERC1155_RECEIVED = "0xf23a6e61";
 
 /**
  * Normalizes user input to a .asi name (ENSIP-15). A bare label gets ".asi" appended; names with any
@@ -255,8 +248,8 @@ Registers a .asi name to the agent's wallet and points it at the wallet on every
 Requires the wallet to be on Ethereum mainnet (network "ethereum-mainnet") with enough ETH for the
 price plus gas; check_asi_name gives the price. Registration is two transactions about a minute apart
 (commit, then register) to prevent front-running; this action waits between them, so it takes about
-70 seconds. The name is a wrapped ERC-1155 token owned by the wallet. If the name is taken, suggest
-the user picks another name; do not register a different name without asking.
+70 seconds. The name is an ERC-721 token owned by the wallet. If the name is taken, suggest the user
+picks another name; do not register a different name without asking.
 `,
     schema: RegisterAsiNameSchema,
   })
@@ -281,9 +274,6 @@ the user picks another name; do not register a different name without asking.
         args: [label],
       });
       if (!available) return `${name} is not available (it is registered or reserved).`;
-      if (!(await this.canReceiveWrapped(client, owner))) {
-        return `Error: ${owner} cannot receive ERC-1155 tokens, so the wrapped name could not be delivered. Registration was not started.`;
-      }
 
       const duration = BigInt(years) * SECONDS_PER_YEAR;
       const price = await client.readContract({
@@ -300,9 +290,9 @@ the user picks another name; do not register a different name without asking.
 
       const registration = {
         label,
-        wrappedOwner: owner,
+        owner,
         duration,
-        userSecret: toHex(crypto.getRandomValues(new Uint8Array(32))),
+        secret: toHex(crypto.getRandomValues(new Uint8Array(32))),
         resolver: ASI_PUBLIC_RESOLVER as Hex,
         data: [
           encodeFunctionData({
@@ -311,13 +301,13 @@ the user picks another name; do not register a different name without asking.
             args: [namehash(name), COIN_TYPE_DEFAULT_EVM, owner],
           }),
         ],
-        ownerControlledFuses: 0,
+        reverseRecord: 0,
         referrer: toHex(0, { size: 32 }),
       } as const;
 
       const commitment = await client.readContract({
-        address: ASI_WRAPPED_REGISTRAR,
-        abi: ASI_WRAPPED_REGISTRAR_ABI,
+        address: ASI_REGISTRAR_CONTROLLER,
+        abi: ASI_CONTROLLER_ABI,
         functionName: "makeCommitment",
         args: [registration],
       });
@@ -344,9 +334,9 @@ the user picks another name; do not register a different name without asking.
       await this.waitUntil(client, commitBlock.timestamp + minAge + 1n);
 
       const registerHash = await wallet.sendTransaction({
-        to: ASI_WRAPPED_REGISTRAR,
+        to: ASI_REGISTRAR_CONTROLLER,
         data: encodeFunctionData({
-          abi: ASI_WRAPPED_REGISTRAR_ABI,
+          abi: ASI_CONTROLLER_ABI,
           functionName: "register",
           args: [registration],
         }),
@@ -462,32 +452,6 @@ Ethereum mainnet (network "ethereum-mainnet").
         `Only second-level names like "myagent.asi" can be registered (got "${name}")`,
       );
     return labels[0];
-  }
-
-  /**
-   * Whether `owner` can receive the wrapped ERC-1155 name (EOAs can; contracts must implement the hook).
-   *
-   * @param client - A mainnet public client.
-   * @param owner - The receiving address.
-   * @returns True when the transfer would be accepted.
-   */
-  private async canReceiveWrapped(client: PublicClient, owner: Hex): Promise<boolean> {
-    const code = await client.getCode({ address: owner });
-    if (!code || code === "0x") return true;
-    try {
-      const { data } = await client.call({
-        account: ASI_NAME_WRAPPER,
-        to: owner,
-        data: encodeFunctionData({
-          abi: ERC1155_RECEIVER_ABI,
-          functionName: "onERC1155Received",
-          args: [ASI_WRAPPED_REGISTRAR, zeroAddress, 1n, 1n, "0x"],
-        }),
-      });
-      return (data ?? "0x").slice(0, 10).toLowerCase() === ERC1155_RECEIVED;
-    } catch {
-      return false;
-    }
   }
 
   /**

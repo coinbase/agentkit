@@ -7,8 +7,6 @@ import {
   ASI_RESOLVER_ABI,
   ASI_REVERSE_REGISTRAR_ABI,
   ASI_UNIVERSAL_RESOLVER,
-  ASI_WRAPPED_REGISTRAR,
-  ASI_WRAPPED_REGISTRAR_ABI,
   COIN_TYPE_DEFAULT_EVM,
   SECONDS_PER_YEAR,
 } from "./constants";
@@ -36,10 +34,8 @@ describe("asi action provider", () => {
       getEnsAddress: jest.fn(),
       getEnsName: jest.fn(),
       readContract: jest.fn(),
-      getCode: jest.fn().mockResolvedValue("0x"),
       getBalance: jest.fn().mockResolvedValue(10n ** 18n),
       getBlock: jest.fn(),
-      call: jest.fn(),
     };
     (createPublicClient as jest.Mock).mockReturnValue(client);
     wallet = {
@@ -196,12 +192,13 @@ describe("asi action provider", () => {
         "commit",
       );
 
-      expect(register.to).toBe(ASI_WRAPPED_REGISTRAR);
+      expect(register.to).toBe(ASI_REGISTRAR_CONTROLLER);
       expect(register.value).toBe((10n ** 15n * 103n) / 100n);
-      const { args } = decodeFunctionData({ abi: ASI_WRAPPED_REGISTRAR_ABI, data: register.data! });
-      const reg = args[0];
+      const decoded = decodeFunctionData({ abi: ASI_CONTROLLER_ABI, data: register.data! });
+      if (decoded.functionName !== "register") throw new Error("expected a register call");
+      const reg = decoded.args[0];
       expect(reg.label).toBe("newagent");
-      expect(reg.wrappedOwner).toBe(WALLET);
+      expect(reg.owner).toBe(WALLET);
       expect(reg.duration).toBe(SECONDS_PER_YEAR);
       const setAddr = decodeFunctionData({ abi: ASI_RESOLVER_ABI, data: reg.data[0] });
       expect(setAddr.args[1]).toBe(COIN_TYPE_DEFAULT_EVM);
@@ -220,7 +217,7 @@ describe("asi action provider", () => {
       expect(client.getBlock.mock.calls.filter(c => !c[0]).length).toBe(3); // 1030, 1060, 1090 >= 1061
     });
 
-    it("refuses off mainnet, taken names, low balances and wallets that reject ERC-1155", async () => {
+    it("refuses off mainnet, taken names, low balances and subnames", async () => {
       wallet.getNetwork.mockReturnValue(base);
       expect(await provider.registerName(wallet, { name: "a-name", years: 1 })).toMatch(
         /Ethereum mainnet/,
@@ -238,12 +235,6 @@ describe("asi action provider", () => {
       );
 
       setup();
-      client.getCode.mockResolvedValue("0x6080");
-      client.call.mockResolvedValue({ data: "0x00000000" });
-      expect(await provider.registerName(wallet, { name: "newagent", years: 1 })).toMatch(
-        /ERC-1155/,
-      );
-
       expect(await provider.registerName(wallet, { name: "sub.newagent.asi", years: 1 })).toMatch(
         /second-level/,
       );

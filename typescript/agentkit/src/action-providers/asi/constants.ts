@@ -6,9 +6,7 @@ import { parseAbi } from "viem";
  */
 export const ASI_UNIVERSAL_RESOLVER = "0x862F5eca96515B9F53768800f03509987bf0caCA";
 export const ASI_REGISTRAR_CONTROLLER = "0xeFd488CaD139eAb30d63C7e16A286f6Afe2F26EB";
-export const ASI_WRAPPED_REGISTRAR = "0xc8280A388469E1f619cef154bDba6E67465f30d8";
 export const ASI_PUBLIC_RESOLVER = "0xf8583956Da77F2f69162056DE9c029D264dC761E";
-export const ASI_NAME_WRAPPER = "0xDbD333d657a56fA884Df3661B14460C8d9165b5E";
 export const ASI_DEFAULT_REVERSE_REGISTRAR = "0xBEa7cD170314A6a22FEda3547cE8FE9C57E15bf9";
 
 /** Public mainnet RPC used for reads when the wallet is not on Ethereum mainnet. */
@@ -22,19 +20,16 @@ export const SECONDS_PER_YEAR = 31_536_000n;
 /** ETH sent above the quoted price to absorb oracle movement; the registrar refunds the excess. */
 export const ETH_PRICE_BUFFER_PERCENT = 3n;
 
-const registerArgs =
-  "(string label, address wrappedOwner, uint256 duration, bytes32 userSecret, address resolver, bytes[] data, uint16 ownerControlledFuses, bytes32 referrer)";
+const registration =
+  "(string label, address owner, uint256 duration, bytes32 secret, address resolver, bytes[] data, uint8 reverseRecord, bytes32 referrer)";
 
 export const ASI_CONTROLLER_ABI = parseAbi([
   "function available(string label) view returns (bool)",
   "function rentPrice(string label, uint256 duration) view returns ((uint256 base, uint256 premium) price)",
-  "function commit(bytes32 commitment)",
   "function minCommitmentAge() view returns (uint256)",
-]);
-
-export const ASI_WRAPPED_REGISTRAR_ABI = parseAbi([
-  `function makeCommitment(${registerArgs} a) view returns (bytes32)`,
-  `function register(${registerArgs} a) payable returns (uint256 expires)`,
+  `function makeCommitment(${registration} registration) pure returns (bytes32)`,
+  "function commit(bytes32 commitment)",
+  `function register(${registration} registration) payable`,
 ]);
 
 export const ASI_RESOLVER_ABI = parseAbi([
@@ -42,7 +37,3 @@ export const ASI_RESOLVER_ABI = parseAbi([
 ]);
 
 export const ASI_REVERSE_REGISTRAR_ABI = parseAbi(["function setName(string name)"]);
-
-export const ERC1155_RECEIVER_ABI = parseAbi([
-  "function onERC1155Received(address operator, address from, uint256 id, uint256 value, bytes data) returns (bytes4)",
-]);
