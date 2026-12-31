@@ -4,6 +4,7 @@
 export const KNOWN_FACILITATORS = {
   cdp: "https://api.cdp.coinbase.com/platform/v2/x402",
   payai: "https://facilitator.payai.network",
+  vet402: "https://vet402.com",
 } as const;
 
 export type KnownFacilitatorName = keyof typeof KNOWN_FACILITATORS;
