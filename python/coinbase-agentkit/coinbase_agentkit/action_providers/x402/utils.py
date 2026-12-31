@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlencode, urlsplit
 
@@ -780,7 +781,10 @@ def validate_payment_limit(
 
     """
     usdc_decimals = 6
-    max_amount_atomic = int(max_payment_usdc * (10**usdc_decimals))
+    # Use Decimal(str(...)) so the whole-unit limit converts to atomic units exactly.
+    # Binary float math (e.g. 2.01 * 10**6) can land just below the intended value and
+    # truncate to one atomic unit too low, wrongly rejecting a payment at the limit.
+    max_amount_atomic = int(Decimal(str(max_payment_usdc)) * (10**usdc_decimals))
     requested = int(amount_atomic)
 
     return {

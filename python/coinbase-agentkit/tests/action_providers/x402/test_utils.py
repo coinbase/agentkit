@@ -2,7 +2,10 @@
 
 import pytest
 
-from coinbase_agentkit.action_providers.x402.utils import is_service_registered
+from coinbase_agentkit.action_providers.x402.utils import (
+    is_service_registered,
+    validate_payment_limit,
+)
 
 
 @pytest.mark.parametrize(
@@ -113,3 +116,30 @@ def test_matches_any_registered_entry():
     assert is_service_registered("https://a.example.com/x", registered) is True
     assert is_service_registered("https://b.example.com/api/x", registered) is True
     assert is_service_registered("https://b.example.com/other", registered) is False
+
+
+@pytest.mark.parametrize(
+    "max_payment_usdc",
+    [1.0, 2.0, 0.1, 0.29, 2.01, 4.10, 8.03, 1.001],
+)
+def test_validate_payment_limit_accepts_amount_at_limit(max_payment_usdc):
+    """A payment of exactly the configured whole-unit limit is within the limit.
+
+    Converting the limit to atomic units with binary float math can land one
+    atomic unit too low (e.g. 2.01 USDC), wrongly rejecting an at-limit payment.
+    """
+    atomic = str(int(round(max_payment_usdc * 1_000_000)))
+    result = validate_payment_limit(atomic, max_payment_usdc)
+    assert result["is_valid"] is True
+
+
+def test_validate_payment_limit_rejects_amount_over_limit():
+    """A payment one atomic unit above the limit is rejected."""
+    result = validate_payment_limit("2010001", 2.01)
+    assert result["is_valid"] is False
+
+
+def test_validate_payment_limit_accepts_amount_below_limit():
+    """A payment below the limit is accepted."""
+    result = validate_payment_limit("1999999", 2.01)
+    assert result["is_valid"] is True
