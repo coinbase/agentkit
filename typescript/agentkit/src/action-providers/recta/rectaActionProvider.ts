@@ -35,8 +35,13 @@ interface RectaReply {
 
 const MAX_ERROR_LENGTH = 300;
 const MAX_LIST_LENGTH = 50;
-const MAX_VALID_FOR_SECONDS = 3600;
+/** How long a decided trial answer holds, as in Recta's API contract. */
+const TRIAL_VALID_FOR_SECONDS = 60;
 const MAX_RETRY_AFTER_SECONDS = 86_400;
+/**
+ * Allowance for a difference between this machine's clock and Recta's. It only keeps a correct answer from being
+ * refused when the clocks disagree; it does not make an answer hold longer than its 60 seconds.
+ */
 const CLOCK_SKEW_SECONDS = 300;
 /** The trial answer's fields that only a saving carries. */
 const SAVING_FIELDS = [
@@ -210,7 +215,7 @@ amount range. It is a past frequency from Recta's own recorded decisions, not a 
         withSaving > decisions ||
         sum.d !== decisions ||
         sum.w !== withSaving ||
-        (!body.covered && decisions !== 0)
+        (!body.covered && (decisions !== 0 || rows.length !== 0))
       ) {
         throw new RectaError("Recta's answer has no consistent totals");
       }
@@ -333,7 +338,7 @@ Limited to 3 calls a day per IP address.
         ? RECTA_NETWORK_BY_CHAIN_ID[chainId]
         : undefined;
     if (sourceNetwork === undefined)
-      throw new RectaError(`Recta routes cannot start on chain ${chainId}`);
+      throw new RectaError("Recta routes cannot start on the wallet's network");
     return {
       source_network: sourceNetwork,
       source_asset: args.asset,
@@ -554,8 +559,11 @@ function oddsRowOf(value: unknown): Json & { decisions: number; with_saving: num
 }
 
 /**
- * When a decided trial answer was observed and how long it holds. Recta always sends both with a decision; an answer
- * without them, with an impossible time, observed in the future or already expired is refused.
+ * When a decided trial answer was observed and how long it holds. Recta always sends both with a decision, and the
+ * answer holds for exactly 60 seconds; an answer without them, with another validity, with an impossible time,
+ * observed in the future or already expired is refused. The expiry is read with this machine's clock, allowing
+ * CLOCK_SKEW_SECONDS for clock differences: this refuses answers that are clearly stale, but it cannot prove that an
+ * answer is still within its 60 seconds.
  *
  * @param body - The trial answer.
  * @returns The two fields, checked.
@@ -565,8 +573,8 @@ function decisionTimeOf(body: Record<string, unknown>): {
   valid_for_seconds: number;
 } {
   const observedAt = timeOf(body.observed_at);
-  const validFor = boundedCountOf(body.valid_for_seconds, MAX_VALID_FOR_SECONDS);
-  if (observedAt === undefined || validFor === undefined) {
+  const validFor = body.valid_for_seconds;
+  if (observedAt === undefined || validFor !== TRIAL_VALID_FOR_SECONDS) {
     throw new RectaError("Recta's answer has no valid decision time");
   }
   const observedMs = Date.parse(observedAt);

@@ -516,7 +516,10 @@ describe("RectaActionProvider", () => {
           destinationNetwork: "base",
           asset: "USDC",
         });
-        expect(result).toContain(`cannot start on chain ${chainId}`);
+        expect(result).toBe(
+          "Error reading Recta: Recta routes cannot start on the wallet's network",
+        );
+        expect(result).not.toContain(chainId);
         expect(provider.supportsNetwork({ protocolFamily: "evm", chainId })).toBe(false);
       }
       expect(fetchMock).not.toHaveBeenCalled();
@@ -559,6 +562,11 @@ describe("RectaActionProvider", () => {
         { covered: true, total: { decisions: 12, with_saving: 5 }, rows: [ROW, ROW] },
         { covered: true, total: { decisions: 12, with_saving: 5 } },
         { covered: false, total: { decisions: 12, with_saving: 5 }, rows: [ROW] },
+        {
+          covered: false,
+          total: { decisions: 0, with_saving: 0 },
+          rows: [{ ...ROW, decisions: 0, with_saving: 0 }],
+        },
         {
           covered: true,
           total: { decisions: 12, with_saving: 5 },
@@ -853,6 +861,10 @@ describe("RectaActionProvider", () => {
       const bodies = [
         { ...SAVING_FOUND, valid_for_seconds: 9007199254740991 },
         { ...SAVING_FOUND, valid_for_seconds: undefined },
+        { ...SAVING_FOUND, valid_for_seconds: 61 },
+        { ...SAVING_FOUND, valid_for_seconds: 3600 },
+        { ...SAVING_FOUND, valid_for_seconds: 59 },
+        { ...SAVING_FOUND, valid_for_seconds: "60" },
         { ...SAVING_FOUND, observed_at: undefined },
         { ...SAVING_FOUND, observed_at: "2020-99-99T99:99:99Z" },
         { ...SAVING_FOUND, observed_at: "2020-01-01T00:00:00.000Z", valid_for_seconds: 99999 },

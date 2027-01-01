@@ -12,8 +12,10 @@ against a closed set taken from Recta's API contract or a strict pattern, with c
 `UNKNOWN`; contradictory answers are refused; and every text the model sees is written in this provider. The comparison
 request is built from the agent's own arguments only. The trial answer does not repeat the amount or the corridor, so
 the comparison checks the declared route, the free-trial flags and the API's notes on how it read the request. A
-comparison answer that has already expired is refused, with five minutes allowed for clock differences, so a machine
-whose clock runs more than a few minutes fast gets an error instead of a result.
+decided comparison answer must hold for Recta's 60 seconds; if it is clearly older than that, it is refused. The age is
+read with the local clock, allowing five minutes for differences between clocks, so an answer up to about six minutes
+old can still be accepted: treat the result as valid only for its 60 seconds from `observed_at`, not as fresh. A
+machine whose clock runs more than five minutes fast gets an error instead of a result.
 
 ## Directory Structure
 
