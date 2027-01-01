@@ -222,7 +222,11 @@ If you receive a 402 Payment Required response, use retry_http_request_with_x402
       let method = args.method;
       let canHaveBody = ["POST", "PUT", "PATCH"].includes(method);
 
-      let response = await fetch(finalUrl, {
+      // Do not follow redirects: the allowlist is checked against the requested URL only,
+      // so a redirect could otherwise send the request to an unregistered origin.
+      const noRedirectFetch = createNoRedirectFetch();
+
+      let response = await noRedirectFetch(finalUrl, {
         method,
         headers: args.headers ?? undefined,
         body: canHaveBody && args.body ? JSON.stringify(args.body) : undefined,
@@ -232,7 +236,7 @@ If you receive a 402 Payment Required response, use retry_http_request_with_x402
       if (response.status === 404) {
         method = method === "GET" ? "POST" : "GET";
         canHaveBody = ["POST", "PUT", "PATCH"].includes(method);
-        response = await fetch(finalUrl, {
+        response = await noRedirectFetch(finalUrl, {
           method,
           headers: args.headers ?? undefined,
           body: canHaveBody && args.body ? JSON.stringify(args.body) : undefined,
