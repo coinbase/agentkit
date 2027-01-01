@@ -747,6 +747,23 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Julie Security Network</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>audit_contract</code></td>
+    <td width="768">Full honeypot/quarantine audit report for a token contract before trading (PROCEED/WARN/BLOCK). 10 free checks/day, then $0.01 via x402; fails closed, never pays automatically.</td>
+</tr>
+<tr>
+    <td width="200"><code>check_honeypot</code></td>
+    <td width="768">Focused honeypot/verdict check for gating a buy or swap.</td>
+</tr>
+<tr>
+    <td width="200"><code>quarantine_status</code></td>
+    <td width="768">Current Julie quarantine count across 35 EVM chains plus Solana (free).</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Jupiter</strong></summary>
 <table width="100%">
 <tr>
