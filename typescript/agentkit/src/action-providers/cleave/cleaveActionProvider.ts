@@ -15,6 +15,7 @@ import { ActionProvider } from "../actionProvider";
 import { CreateAction } from "../actionDecorator";
 import { Network } from "../../network";
 import { EvmWalletProvider } from "../../wallet-providers";
+import { sanitizeOnchainMetadata } from "../../utils";
 import {
   CleaveBuyGasSchema,
   CleaveExecuteSwapSchema,
@@ -34,7 +35,7 @@ export interface CleaveActionProviderConfig {
   apiKey?: string;
 
   /**
-   * API origin. Defaults to https://api.cleave.fi.
+   * API origin; it must use https://. Defaults to https://api.cleave.fi.
    */
   baseUrl?: string;
 
@@ -46,11 +47,20 @@ export interface CleaveActionProviderConfig {
 
 type Body = Record<string, unknown>;
 
+type Leaf = (value: unknown) => unknown;
+
+type Shape = Leaf | [Shape] | Fields;
+
+interface Fields {
+  [key: string]: Shape;
+}
+
 interface PlannedSwap {
   wallet: string;
   chainId: ChainId;
   request: PlanSwapInput;
   plan: Body;
+  shown: Body;
   validUntil: number;
   expiresAt: number;
 }
@@ -99,6 +109,170 @@ const NATIVE = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
 const MAX_PLANS = 32;
 
+const MAX_RESPONSE_LENGTH = 100_000;
+
+const textUpTo =
+  (max: number): Leaf =>
+  value =>
+    typeof value === "string" ? sanitizeOnchainMetadata(value, max) : undefined;
+
+const matching =
+  (pattern: RegExp): Leaf =>
+  value =>
+    typeof value === "string" && pattern.test(value) ? value : undefined;
+
+const TEXT = textUpTo(1_000);
+
+const NAME = textUpTo(50);
+
+const HEX = matching(/^0x[0-9a-fA-F]*$/);
+
+const ADDR = matching(ADDRESS);
+
+const FLAG: Leaf = value => (typeof value === "boolean" ? value : undefined);
+
+const DECIMAL = matching(/^[0-9]+(?:\.[0-9]+)?$/);
+
+const NUMBER: Leaf = value => (typeof value === "number" ? value : DECIMAL(value));
+
+const NOTICE: Fields = {
+  code: TEXT,
+  level: TEXT,
+  title: TEXT,
+  message: TEXT,
+  text: TEXT,
+  retryAfterSec: NUMBER,
+};
+
+const ERROR: Fields = {
+  apiVersion: TEXT,
+  requestId: TEXT,
+  error: {
+    code: TEXT,
+    reason: TEXT,
+    message: TEXT,
+    detail: TEXT,
+    retryable: FLAG,
+    retryAfterSec: NUMBER,
+    suggestion: {
+      tokenOut: ADDR,
+      minAmountIn: NUMBER,
+      maxAmountIn: NUMBER,
+      maxGasAmountIn: NUMBER,
+      minSlippageBps: NUMBER,
+      recommendedSlippageBps: NUMBER,
+      candidates: [ADDR],
+    },
+    notices: [NOTICE],
+  },
+};
+
+const FOUND_TOKEN: Fields = {
+  ...ERROR,
+  ambiguous: FLAG,
+  candidates: [
+    { address: ADDR, decimals: NUMBER, listed: FLAG, symbol: NAME, name: NAME, flags: [TEXT] },
+  ],
+};
+
+const SWAP_STATUS: Fields = {
+  ...ERROR,
+  status: TEXT,
+  matchesPlan: FLAG,
+  arrived: { chainId: NUMBER, token: ADDR, symbol: NAME, amount: NUMBER, txHash: HEX },
+  planned: { minimum: NUMBER, fallback: ADDR },
+  pollAfterSec: NUMBER,
+  receipt: { chainId: NUMBER, txHash: HEX, block: NUMBER },
+  detail: TEXT,
+  note: TEXT,
+};
+
+const SWAP_PLAN: Fields = {
+  ...ERROR,
+  requestId: TEXT,
+  blocked: FLAG,
+  requiresConfirmation: FLAG,
+  route: { class: TEXT, outcomeKind: TEXT, endStates: [TEXT], etaSec: NUMBER },
+  send: { chainId: NUMBER, token: ADDR, symbol: NAME, amount: NUMBER },
+  pullsAtMost: NUMBER,
+  receive: {
+    chainId: NUMBER,
+    token: ADDR,
+    symbol: NAME,
+    expected: NUMBER,
+    minimum: NUMBER,
+    fallback: { token: ADDR, symbol: NAME, when: TEXT, guaranteed: FLAG, minimum: NUMBER },
+    refund: { chainId: NUMBER, token: ADDR, when: TEXT, guaranteed: FLAG },
+  },
+  fees: [{ kind: TEXT, token: ADDR, amount: NUMBER }],
+  notices: [NOTICE],
+  quotedAt: NUMBER,
+  validUntil: NUMBER,
+  calls: [{ chainId: NUMBER, from: ADDR, to: ADDR, data: HEX, value: HEX, gas: HEX }],
+};
+
+const GAS_ORDER: Fields = {
+  chainId: NUMBER,
+  token: ADDR,
+  shell: ADDR,
+  router: ADDR,
+  railId: HEX,
+  adapter: ADDR,
+  dstChainId: NUMBER,
+  dstToken: ADDR,
+  dstDecimals: NUMBER,
+  handler: ADDR,
+  dstShell: ADDR,
+  dstWrappedNative: ADDR,
+  amount: NUMBER,
+  fee: NUMBER,
+  feeRecipient: ADDR,
+  maxProtocolFeeBps: NUMBER,
+  relayFee: NUMBER,
+  refundTo: ADDR,
+  recipient: ADDR,
+  outputAmount: NUMBER,
+  minOut: NUMBER,
+  messageHash: HEX,
+  deadline: NUMBER,
+  quoteId: HEX,
+};
+
+const GAS_OFFER: Fields = {
+  ...ERROR,
+  kind: TEXT,
+  payChainId: NUMBER,
+  chainId: NUMBER,
+  payTo: ADDR,
+  factory: ADDR,
+  template: ADDR,
+  order: GAS_ORDER,
+  hubs: [ADDR],
+  orderHash: HEX,
+  outcome: TEXT,
+  outcomeGuaranteed: FLAG,
+  pay: { token: ADDR, symbol: NAME, amount: NUMBER },
+  fee: { usdc: NUMBER },
+  receive: {
+    symbol: NAME,
+    minimum: NUMBER,
+    minimumWei: NUMBER,
+    fallback: { symbol: NAME, when: TEXT, guaranteed: FLAG },
+  },
+  deadline: NUMBER,
+  refundTo: ADDR,
+  etaSec: NUMBER,
+  notice: TEXT,
+};
+
+const GAS_SUBMITTED: Fields = {
+  ...ERROR,
+  requestId: TEXT,
+  state: TEXT,
+  payTo: ADDR,
+  deadline: NUMBER,
+};
+
 const CHECKS = `Every plan is checked before it is returned: every call is from the wallet on its chain; the last call goes to a contract and function on Cleave's published list that fits the route and pays the recipient where its calldata names one; any earlier call only approves the sell token to that contract for exactly what the last call pulls. For USDC and the native or wrapped native coin, the amount sold is also checked against the request.
 The checks do not cover the price or the amount received.`;
 
@@ -127,22 +301,35 @@ function word(data: string, k: number): string | null {
 }
 
 /**
- * Removes URLs and the given secrets from every string in a value.
+ * Removes control and format characters, URLs and the given secrets from a string.
+ *
+ * @param value - The string to clean.
+ * @param secrets - Strings to redact, matched in any case and, for hex, also without 0x.
+ * @returns The cleaned string.
+ */
+function cleanText(value: string, secrets: readonly string[]): string {
+  let text = sanitizeOnchainMetadata(value, Infinity).replace(/(?:https?|wss?):\/\/\S+/gi, "[url]");
+  for (const secret of secrets) {
+    const forms = /^0x[0-9a-fA-F]{32,}$/.test(secret) ? [secret, secret.slice(2)] : [secret];
+    for (const form of forms.filter(f => f.length > 0)) {
+      text = text.replace(
+        new RegExp(form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"),
+        "[redacted]",
+      );
+    }
+  }
+  return text;
+}
+
+/**
+ * Removes control and format characters, URLs and the given secrets from every string in a value.
  *
  * @param value - The value to clean.
  * @param secrets - Strings to redact.
  * @returns The cleaned value.
  */
 function clean(value: unknown, secrets: readonly string[]): unknown {
-  if (typeof value === "string") {
-    let text = value.replace(/\b(?:https?|wss?):\/\/\S+/gi, "[url]");
-    for (const secret of secrets) {
-      if (secret.length > 0) text = text.split(secret).join("[redacted]");
-      const lower = secret.toLowerCase();
-      if (lower.length > 0) text = text.split(lower).join("[redacted]");
-    }
-    return text;
-  }
+  if (typeof value === "string") return cleanText(value, secrets);
   if (Array.isArray(value)) return value.map(v => clean(v, secrets));
   if (typeof value === "object" && value !== null) {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clean(v, secrets)]));
@@ -162,14 +349,59 @@ function respond(value: unknown, secrets: readonly string[] = []): string {
 }
 
 /**
- * Drops the API's instruction text from an answer.
+ * Keeps only the fields a shape lists, each of its type.
+ *
+ * @param value - The value to filter.
+ * @param shape - The fields to keep, or the type of a single value.
+ * @param secrets - Strings to redact from every kept string.
+ * @returns The filtered value, or undefined when it does not fit the shape.
+ */
+function allow(value: unknown, shape: Shape, secrets: readonly string[] = []): unknown {
+  if (value === null) return null;
+  if (typeof shape === "function") {
+    return shape(typeof value === "string" ? cleanText(value, secrets) : value);
+  }
+  if (Array.isArray(shape)) {
+    if (!Array.isArray(value)) return undefined;
+    return value.map(v => allow(v, shape[0], secrets)).filter(v => v !== undefined);
+  }
+  if (typeof value !== "object" || Array.isArray(value)) return undefined;
+  const kept: Body = {};
+  for (const [key, inner] of Object.entries(shape)) {
+    const v = allow((value as Body)[key], inner, secrets);
+    if (v !== undefined) kept[key] = v;
+  }
+  return kept;
+}
+
+/**
+ * Keeps only the listed fields of an API answer, or of its refusal, without the given secrets.
  *
  * @param body - The API answer.
- * @returns The answer without its next field.
+ * @param fields - The fields to keep.
+ * @param secrets - Strings to redact.
+ * @returns The filtered answer, or a refusal when it is malformed or too large to pass on.
  */
-function fromApi(body: Body): Body {
-  const { next: _next, ...rest } = body;
-  return rest;
+function fromApi(body: Body, fields: Fields, secrets: readonly string[] = []): Body {
+  const failed = body.error !== undefined;
+  const kept = allow(body, failed ? ERROR : fields, secrets) as Body;
+  if (failed && kept.error == null) {
+    return {
+      error: {
+        code: "invalid_response",
+        message: "The Cleave API answer is malformed",
+        retryable: false,
+      },
+    };
+  }
+  if (JSON.stringify(kept).length <= MAX_RESPONSE_LENGTH) return kept;
+  return {
+    error: {
+      code: "response_too_large",
+      message: "The Cleave API answer is too large to pass on",
+      retryable: false,
+    },
+  };
 }
 
 /**
@@ -199,6 +431,24 @@ function errorText(error: unknown): string {
         ? e.message
         : String(error);
   return (clean(text, []) as string).slice(0, 300);
+}
+
+/**
+ * Tells whether a base URL is an https URL with a host and without credentials or whitespace.
+ *
+ * @param baseUrl - The base URL.
+ * @returns True when the URL may be called.
+ */
+function isHttpsOrigin(baseUrl: string): boolean {
+  if (/\s/.test(baseUrl)) return false;
+  try {
+    const url = new URL(baseUrl);
+    return (
+      url.protocol === "https:" && url.host !== "" && url.username === "" && url.password === ""
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -245,6 +495,9 @@ function signable(typedData: Body): Body {
   return { ...typedData, message };
 }
 
+const screenGas = (request: GetGasInput, body: Body): Body =>
+  body.error === undefined ? screenGetGas(request, body) : body;
+
 /**
  * CleaveActionProvider plans and executes swaps, cross-chain swaps and gas top-ups with Cleave.
  */
@@ -259,6 +512,9 @@ export class CleaveActionProvider extends ActionProvider<EvmWalletProvider> {
    */
   constructor(config: CleaveActionProviderConfig = {}) {
     super("cleave", []);
+    if (config.baseUrl !== undefined && !isHttpsOrigin(config.baseUrl)) {
+      throw new Error("CleaveActionProvider baseUrl must use https://");
+    }
     const apiKey = config.apiKey ?? process.env.CLEAVE_API_KEY;
     this.#options = {
       ...(config.baseUrl !== undefined && { baseUrl: config.baseUrl }),
@@ -296,7 +552,7 @@ Use it before plan_swap when the user names a token by symbol: execute_swap only
   ): Promise<string> {
     const chainId = args.chainId ?? walletChain(walletProvider);
     if (chainId === null) return this.#unsupported();
-    return this.#call("find_token", { chainId, query: args.query });
+    return this.#call("find_token", { chainId, query: args.query }, FOUND_TOKEN);
   }
 
   /**
@@ -344,12 +600,15 @@ Important notes:
     if (needsRecipient !== null) return needsRecipient;
     let plan: Body;
     try {
-      plan = fromApi(screenPlanSwap(request, await callTool("plan_swap", request, this.#options)));
+      const body = await callTool("plan_swap", request, this.#options);
+      plan = body.error === undefined ? screenPlanSwap(request, body) : body;
     } catch (error) {
       return this.#unreachable(error);
     }
+    const shown = fromApi(plan, SWAP_PLAN);
     if (
-      plan.error === undefined &&
+      shown.error === undefined &&
+      shown.requestId === plan.requestId &&
       plan.blocked === false &&
       Array.isArray(plan.calls) &&
       plan.calls.length > 0 &&
@@ -361,17 +620,18 @@ Important notes:
         chainId: fromChainId,
         request,
         plan,
+        shown,
         validUntil: plan.validUntil,
         expiresAt:
           Date.now() / 1000 +
           (typeof plan.quotedAt === "number" ? plan.validUntil - plan.quotedAt : 0),
       });
       return respond({
-        ...plan,
+        ...shown,
         next: "After the user confirms, call execute_swap with this requestId and confirmed: true before validUntil.",
       });
     }
-    return respond(plan);
+    return respond(shown);
   }
 
   /**
@@ -425,7 +685,7 @@ Important notes:
         "The wallet's address or chain is not the one the plan was made for; plan again with plan_swap",
       );
     }
-    const { request, plan, chainId } = kept;
+    const { request, plan, shown, chainId } = kept;
     const toChainId = request.toChainId ?? chainId;
     if (!pinned(request.sellToken, chainId) || !pinned(request.buyToken, toChainId)) {
       return refusal(
@@ -481,6 +741,7 @@ Important notes:
           to: call.to as Hex,
           data: call.data as Hex,
           value: BigInt(call.value as string),
+          ...(!smart && typeof call.gas === "string" ? { gas: BigInt(call.gas) } : {}),
         });
       } catch (error) {
         return unknown(error);
@@ -518,11 +779,11 @@ Important notes:
       chainId,
       txHash,
       sent,
-      route: plan.route,
-      send: plan.send,
-      receive: plan.receive,
-      fees: plan.fees,
-      notices: plan.notices,
+      route: shown.route,
+      send: shown.send,
+      receive: shown.receive,
+      fees: shown.fees,
+      notices: shown.notices,
       next:
         typeof txHash === "string"
           ? "Call track_swap with chainId, txHash and requestId to follow the swap."
@@ -561,7 +822,7 @@ Use it when the user asks whether a swap arrived, and before any new attempt, si
     if (args.chainId != null) input.chainId = args.chainId;
     if (args.txHash != null) input.txHash = args.txHash;
     if (args.requestId != null) input.requestId = args.requestId;
-    return this.#call("track_swap", input);
+    return this.#call("track_swap", input, SWAP_STATUS);
   }
 
   /**
@@ -600,12 +861,8 @@ When the wallet already holds some gas, plan_swap can plan a swap to the native 
     if (!GAS_PAY_CHAINS.includes(payChainId)) return this.#noGasPay();
     const request = this.#gasRequest(walletProvider, payChainId, args);
     try {
-      const offer = fromApi(
-        screenGetGas(request, await callTool("get_gas", request, this.#options)),
-      );
-      if (offer.error !== undefined) return respond(offer);
-      const { typedData: _typedData, offer: _offer, ...shown } = offer;
-      return respond(shown);
+      const offer = screenGas(request, await callTool("get_gas", request, this.#options));
+      return respond(fromApi(offer, GAS_OFFER));
     } catch (error) {
       return this.#unreachable(error);
     }
@@ -650,11 +907,11 @@ Important notes:
     const request = this.#gasRequest(walletProvider, payChainId, args);
     let offer: Body;
     try {
-      offer = fromApi(screenGetGas(request, await callTool("get_gas", request, this.#options)));
+      offer = screenGas(request, await callTool("get_gas", request, this.#options));
     } catch (error) {
       return this.#unreachable(error);
     }
-    if (offer.error !== undefined) return respond(offer);
+    if (offer.error !== undefined) return respond(fromApi(offer, GAS_OFFER));
     if (
       typeof offer.offer !== "string" ||
       typeof offer.typedData !== "object" ||
@@ -700,7 +957,11 @@ Important notes:
     const secrets = [signature];
     const submit: GetGasInput = { offer: offer.offer, signature, wallet: request.wallet };
     try {
-      const order = fromApi(screenGetGas(submit, await callTool("get_gas", submit, this.#options)));
+      const order = fromApi(
+        screenGas(submit, await callTool("get_gas", submit, this.#options)),
+        GAS_SUBMITTED,
+        secrets,
+      );
       if (order.error !== undefined) return respond({ ...order, trackRequestId }, secrets);
       return respond(
         { ...order, trackRequestId, next: "Call track_swap with requestId to follow the order." },
@@ -870,11 +1131,12 @@ Important notes:
    *
    * @param endpoint - The endpoint.
    * @param input - The request body.
+   * @param fields - The answer fields to keep.
    * @returns The answer as a JSON string.
    */
-  async #call(endpoint: ToolEndpoint, input: Body): Promise<string> {
+  async #call(endpoint: ToolEndpoint, input: Body, fields: Fields): Promise<string> {
     try {
-      return respond(fromApi(await callTool(endpoint, input, this.#options)));
+      return respond(fromApi(await callTool(endpoint, input, this.#options), fields));
     } catch (error) {
       return this.#unreachable(error);
     }

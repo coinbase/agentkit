@@ -72,8 +72,8 @@ importers:
         specifier: ^2.2.0
         version: 2.2.0(bufferutil@4.0.9)(react@18.3.1)(typescript@5.8.2)(use-sync-external-store@1.4.0(react@18.3.1))(utf-8-validate@5.0.10)(zod@4.3.6)
       '@cleave-protocol/ai-sdk':
-        specifier: ^0.2.0
-        version: 0.2.0(ai@6.0.116(zod@4.3.6))(zod@4.3.6)
+        specifier: ^0.2.3
+        version: 0.2.3(ai@6.0.116(zod@4.3.6))(zod@4.3.6)
       '@coinbase/cdp-sdk':
         specifier: ^1.45.0
         version: 1.45.0(bufferutil@4.0.9)(encoding@0.1.13)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.8.2)(utf-8-validate@5.0.10)
@@ -1133,8 +1133,8 @@ packages:
   '@changesets/write@0.4.0':
     resolution: {integrity: sha512-CdTLvIOPiCNuH71pyDu3rA+Q0n65cmAbXnwWH84rKGiFumFzkmHNT8KHTMEchcxN+Kl8I54xGUhJ7l3E7X396Q==}
 
-  '@cleave-protocol/ai-sdk@0.2.0':
-    resolution: {integrity: sha512-bvjlz6sjauOvtWct+0h06eTQRaQgpRtbkexnzkKXFub21dlbCtyDqKNB8NMam0Y1N7tbhUirxDnSW+yp+dBBCw==}
+  '@cleave-protocol/ai-sdk@0.2.3':
+    resolution: {integrity: sha512-KeGM8hWTnvXuz8VxUGfbbDjkusV1t567wuVpI0HSQcw4POlFlp57QTx6ctUBJ7aCxWVh87Om/TMmlM5LYg9QQw==}
     engines: {node: '>=20.3.0'}
     peerDependencies:
       ai: ^6.0.0 || ^7.0.0
@@ -9218,7 +9218,7 @@ snapshots:
       human-id: 4.1.1
       prettier: 2.8.8
 
-  '@cleave-protocol/ai-sdk@0.2.0(ai@6.0.116(zod@4.3.6))(zod@4.3.6)':
+  '@cleave-protocol/ai-sdk@0.2.3(ai@6.0.116(zod@4.3.6))(zod@4.3.6)':
     dependencies:
       '@noble/hashes': 1.8.0
     optionalDependencies:
