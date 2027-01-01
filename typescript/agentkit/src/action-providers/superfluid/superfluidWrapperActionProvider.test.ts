@@ -74,6 +74,33 @@ describe("SuperfluidWrapperActionProvider", () => {
 
       expect(mockWallet.waitForTransactionReceipt).toHaveBeenCalledTimes(2);
     });
+
+    it("should approve in underlying decimals and upgrade in 18 decimals", async () => {
+      mockWallet.readContract.mockResolvedValue(6);
+
+      await actionProvider.wrapToken(mockWallet, {
+        erc20TokenAddress: MOCK_ERC20_CONTRACT,
+        superTokenAddress: MOCK_SUPERTOKEN_CONTRACT,
+        wrapAmount: 1.5,
+      });
+
+      expect(mockWallet.sendTransaction).toHaveBeenNthCalledWith(1, {
+        to: MOCK_ERC20_CONTRACT,
+        data: encodeFunctionData({
+          abi: ERC20ABI,
+          functionName: "approve",
+          args: [MOCK_SUPERTOKEN_CONTRACT as `0x${string}`, 1_500_000n],
+        }),
+      });
+      expect(mockWallet.sendTransaction).toHaveBeenNthCalledWith(2, {
+        to: MOCK_SUPERTOKEN_CONTRACT,
+        data: encodeFunctionData({
+          abi: ISuperTokenAbi,
+          functionName: "upgrade",
+          args: [1_500_000_000_000_000_000n],
+        }),
+      });
+    });
   });
 
   describe("supportsNetwork", () => {

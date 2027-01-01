@@ -1,0 +1,1 @@
+Fixed `validate_payment_limit` converting the USDC spending limit to atomic units with binary float math, which could land one atomic unit too low (e.g. a 2.01 USDC limit) and wrongly reject a payment at exactly the configured limit.

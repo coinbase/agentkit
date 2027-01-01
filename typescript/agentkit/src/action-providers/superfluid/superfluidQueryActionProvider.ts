@@ -33,7 +33,10 @@ It returns an array of account outflows, each with a receiver (wallet address), 
   })
   async queryStreams(walletProvider: EvmWalletProvider): Promise<string> {
     try {
-      const accountData = await getAccountOutflow(walletProvider.getAddress());
+      const accountData = await getAccountOutflow(
+        walletProvider.getAddress(),
+        walletProvider.getNetwork().networkId,
+      );
       const outflows = accountData?.accounts?.length ? accountData?.accounts[0].outflows : [];
       const activeOutflows = outflows.filter(o => {
         return parseInt(o.currentFlowRate) > 0;
