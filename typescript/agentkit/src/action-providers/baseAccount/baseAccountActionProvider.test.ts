@@ -219,6 +219,15 @@ describe("BaseAccountActionProvider", () => {
   });
 
   describe("listBaseAccountSpendPermissions", () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
     it("should return empty permissions when none found", async () => {
       mockFetchPermissions.mockResolvedValue([]);
 
@@ -234,6 +243,44 @@ describe("BaseAccountActionProvider", () => {
       expect(parsedResponse.baseAccount).toBe(MOCK_BASE_ACCOUNT);
       expect(parsedResponse.spender).toBe(MOCK_SPENDER_ADDRESS);
       expect(parsedResponse.permissionsCount).toBe(0);
+      expect(mockFetchPermissions).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns the permissions when a transient lookup failure clears", async () => {
+      mockFetchPermissions
+        .mockRejectedValueOnce(new Error("permission service unavailable"))
+        .mockResolvedValueOnce([mockPermission]);
+
+      const response = actionProvider.listBaseAccountSpendPermissions(mockWallet, {
+        baseAccount: MOCK_BASE_ACCOUNT,
+      });
+      await jest.runAllTimersAsync();
+      const parsedResponse = JSON.parse(await response);
+
+      expect(mockFetchPermissions).toHaveBeenCalledTimes(2);
+      expect(parsedResponse.success).toBe(true);
+      expect(parsedResponse.permissionsCount).toBe(1);
+      expect(parsedResponse.permissions[0].token).toBe(MOCK_TOKEN_ADDRESS);
+    });
+
+    it("reports a lookup error after exhausting retries", async () => {
+      const consoleErrorSpy = jest.spyOn(console, "error").mockImplementation();
+      mockFetchPermissions.mockRejectedValue(new Error("permission service unavailable"));
+
+      const response = actionProvider.listBaseAccountSpendPermissions(mockWallet, {
+        baseAccount: MOCK_BASE_ACCOUNT,
+      });
+      await jest.runAllTimersAsync();
+      const parsedResponse = JSON.parse(await response);
+
+      expect(mockFetchPermissions).toHaveBeenCalledTimes(4);
+      expect(parsedResponse.success).toBe(false);
+      expect(parsedResponse.error).toContain("permission service unavailable");
+      expect(parsedResponse.error).not.toContain("No spend permissions found");
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        "Error listing spend permissions:",
+        expect.any(Error),
+      );
     });
 
     it("should list permissions when found", async () => {
