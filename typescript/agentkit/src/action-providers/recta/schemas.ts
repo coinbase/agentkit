@@ -9,7 +9,7 @@ const AssetSchema = z
   .enum(RECTA_ASSETS)
   .nullable()
   .transform(val => val ?? "USDC")
-  .describe("The stablecoin to move: 'USDC', 'USDT' or 'USDG' (defaults to USDC)");
+  .describe("The stablecoin to move: 'USDC', 'USDT' or 'USDG' (null for USDC)");
 
 /**
  * Input schema for the route coverage and saving odds actions.
@@ -46,9 +46,7 @@ export const RectaCompareRouteSchema = z
       .string()
       .regex(/^0x[a-fA-F0-9]{40}$/, "Invalid address format")
       .nullable()
-      .describe(
-        "Who receives the funds on the destination network (defaults to the wallet address)",
-      ),
+      .describe("Who receives the funds on the destination network (null for the wallet address)"),
   })
   .strip()
   .describe(

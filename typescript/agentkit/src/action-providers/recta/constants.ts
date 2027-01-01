@@ -94,3 +94,75 @@ export const RECTA_MAX_RESPONSE_BYTES = 64 * 1024;
  * Recta's fee: 5 % of the saving, in basis points.
  */
 export const RECTA_FEE_BPS = 500n;
+
+/**
+ * Refusal codes in Recta's API contract for the three endpoints used here: the request validation codes, the trial's
+ * own refusals, the access layer's, and the two reads'. Any other code is reported as UNKNOWN, so the API can add codes
+ * without breaking the provider and no other text reaches the model.
+ */
+export const RECTA_REFUSAL_CODES = [
+  // Request validation.
+  "AMOUNT_INVALID",
+  "AMOUNT_NOT_EXACTLY_REPRESENTABLE",
+  "AMOUNT_OUT_OF_RANGE",
+  "BASELINE_REQUIRED",
+  "BODY_NOT_OBJECT",
+  "CCTP_MODE_NOT_SELF",
+  "COMMERCIAL_REQUEST_MISMATCH",
+  "CORRIDOR_NOT_SUPPORTED",
+  "DESTINATION_AUTHORITY_INCOMPATIBLE",
+  "EXECUTION_ENVELOPE_ABSENT",
+  "FIELD_INVALID",
+  "FIELD_REQUIRED",
+  "SAME_CHAIN_NOT_SUPPORTED",
+  "SCHEMA_VERSION_REQUIRED",
+  "SCHEMA_VERSION_UNSUPPORTED",
+  "SENDER_PLACEHOLDER",
+  "SENDER_REQUIRED",
+  "UNKNOWN_FIELD",
+  "VALUE_OUT_OF_RANGE",
+  // Trial evaluation.
+  "BASELINE_INADMISSIBLE",
+  "BASELINE_ROUTE_NOT_VERIFIABLE",
+  "CAPTURE_FAILED_CLOSED",
+  "DECLARED_ROUTE_REFUSES",
+  "MALFORMED_REQUEST_BODY",
+  "ONE_TRANSFER_PER_REQUEST",
+  "REQUEST_TOO_LARGE",
+  "SERVICE_NOT_READY",
+  "TRIAL_BUSY",
+  "TRIAL_EVM_SOURCES_ONLY",
+  "TRIAL_LIMIT_REACHED",
+  "TRIAL_UNAVAILABLE",
+  // Access layer.
+  "CONFIG_INVALID",
+  "EMERGENCY_STOP",
+  "RATE_LIMITED",
+  // Coverage and saving odds reads.
+  "FIT_CHECK_PARAMETER_INVALID",
+  "SAVING_ODDS_PARAMETER_INVALID",
+  "SAVING_ODDS_UNAVAILABLE",
+] as const;
+
+/**
+ * Why Recta could not prove a saving or its absence (outcome NOT_PROVEN), as in Recta's API contract. Any other
+ * reason is reported as null.
+ */
+export const RECTA_UNVERIFIED_REASONS = [
+  "ACROSS_FILL_PATH_EVIDENCE_DEFECT",
+  "BASELINE_OUTSIDE_CONSTRAINT_SET",
+  "BASELINE_TOKEN_LEG_UNBOUNDED",
+  "CAPTURE_EVIDENCE_DEFECT",
+  "CAPTURE_NOT_CAPTURED",
+  "COMMERCIAL_HORIZON_EXPIRED",
+  "DECISION_INSTANT_BEFORE_SOURCE_ANCHOR",
+  "DECISION_INSTANT_INVALID",
+  "JOINT_VOS_POLICY_DEFECT",
+  "JOINT_VOS_POLICY_NOT_CONFIGURED",
+  "NO_ADMISSIBLE_COMPETITOR",
+  "NUMERAIRE_NOT_USDC",
+  "PRICE_BOUND_UNAVAILABLE",
+  "PRICE_REFERENCE_DEFECT",
+  "PRICE_REFERENCE_UNAVAILABLE",
+  "TOKEN_LEG_BOUND_UNAVAILABLE",
+] as const;

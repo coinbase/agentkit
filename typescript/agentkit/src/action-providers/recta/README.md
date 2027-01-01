@@ -8,8 +8,12 @@ The provider only reads. It never signs and never sends a transaction, and it ne
 
 Recta's answers are handled as untrusted input: every call has a timeout, refuses redirects and caps the answer's size;
 a non-2xx answer is returned as a typed refusal; each action returns only an allowlist of typed fields, each checked
-against a closed set or a strict pattern and against what the agent asked, and no free text from the API reaches the
-model. The comparison request is built from the agent's own arguments only.
+against a closed set taken from Recta's API contract or a strict pattern, with codes outside the contract reported as
+`UNKNOWN`; contradictory answers are refused; and every text the model sees is written in this provider. The comparison
+request is built from the agent's own arguments only. The trial answer does not repeat the amount or the corridor, so
+the comparison checks the declared route, the free-trial flags and the API's notes on how it read the request. A
+comparison answer that has already expired is refused, with five minutes allowed for clock differences, so a machine
+whose clock runs more than a few minutes fast gets an error instead of a result.
 
 ## Directory Structure
 
