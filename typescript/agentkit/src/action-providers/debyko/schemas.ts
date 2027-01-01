@@ -31,10 +31,6 @@ export const SnapshotsSchema = z
       .boolean()
       .optional()
       .describe("Include venues that exist in the registry but are not published."),
-    include_raw: z
-      .boolean()
-      .optional()
-      .describe("Also return each layer's message as the venue sent it."),
     allow_stale: z
       .boolean()
       .optional()
@@ -42,6 +38,7 @@ export const SnapshotsSchema = z
         "Return a stale value under withheld, never in the value field. Off by default: a stale value is absent, and only its status, reason and dates are returned.",
       ),
   })
+  .strip()
   .describe("Which listings and which layers to read now.");
 
 /**
@@ -69,6 +66,7 @@ export const ScreenSchema = z
         "Also return the instruments the data could not decide, with result: unknown, instead of dropping them.",
       ),
   })
+  .strip()
   .describe("A DQL query. Send the text form in query.");
 
 /**
@@ -126,6 +124,7 @@ export const HistorySchema = z
         "Return a stale value under withheld, never in the value field. Off by default: a stale value is absent, and only its status, reason and dates are returned.",
       ),
   })
+  .strip()
   .superRefine((value, ctx) => {
     const modes = [value.interval !== undefined, value.at !== undefined, value.raw === true].filter(
       Boolean,

@@ -12,6 +12,9 @@ export const BASE_CAIP2 = "eip155:8453";
 /** Native USDC on Base. */
 export const BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 
+/** The address DEBYKO is paid at, debyko.base.eth. A payment to any other address is never signed. */
+export const DEBYKO_PAY_TO = "0x17b2c55872338727660aa77776a4056a1a3158ec";
+
 /** Default per-call cap, in USDC whole units. The x402 client's own default spend control is $1. */
 export const DEFAULT_MAX_PAYMENT_USDC = 0.05;
 
@@ -22,6 +25,7 @@ type Offer = {
   network?: string;
   asset?: string;
   amount?: string;
+  payTo?: string;
 };
 
 export type OfferDecision = { ok: true; response: Response } | { ok: false; reason: string };
@@ -64,6 +68,12 @@ export function decideOffers(header: string | null, maxPaymentUsdc: number): Off
   }
   const cap = maxAtomic(maxPaymentUsdc);
   const kept = parsed.accepts.filter(offer => offerWithinCap(offer, cap));
+  if (kept.length === 0 && parsed.accepts.some(offer => offerWithinCap(offer, cap, false))) {
+    return {
+      ok: false,
+      reason: `Payment refused before signing: the offer does not pay DEBYKO's address ${DEBYKO_PAY_TO}. Nothing was paid.`,
+    };
+  }
   if (kept.length === 0) {
     return {
       ok: false,
@@ -152,17 +162,19 @@ function parseRequired(
 }
 
 /**
- * Reports whether one offer is an exact Base USDC payment at or under the cap.
+ * Reports whether one offer is an exact Base USDC payment to DEBYKO at or under the cap.
  *
  * @param offer - One entry of accepts.
  * @param cap - The cap in atomic units.
+ * @param checkPayTo - False only to tell a wrong recipient from the other refusals.
  * @returns True when this provider may sign the offer.
  */
-function offerWithinCap(offer: Offer, cap: bigint): boolean {
+function offerWithinCap(offer: Offer, cap: bigint, checkPayTo = true): boolean {
   if (offer.scheme !== "exact") return false;
   if (offer.network !== BASE_CAIP2) return false;
   if (typeof offer.asset !== "string" || offer.asset.toLowerCase() !== BASE_USDC.toLowerCase())
     return false;
+  if (checkPayTo && String(offer.payTo).toLowerCase() !== DEBYKO_PAY_TO) return false;
   if (typeof offer.amount !== "string" || !/^[0-9]+$/.test(offer.amount)) return false;
   try {
     return BigInt(offer.amount) <= cap;

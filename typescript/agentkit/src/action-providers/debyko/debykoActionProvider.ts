@@ -2,9 +2,14 @@ import { z } from "zod";
 import { ActionProvider } from "../actionProvider";
 import { CreateAction } from "../actionDecorator";
 import { Network } from "../../network";
+import { sanitizeOnchainMetadata } from "../../utils";
 import { EvmWalletProvider } from "../../wallet-providers";
 import { HistorySchema, ScreenSchema, SnapshotsSchema } from "./schemas";
 import { API_ROOT, DEFAULT_MAX_PAYMENT_USDC, decideOffers, paidFetch } from "./payment";
+import { DebykoPath, readResponse } from "./response";
+
+/** Longest time one request may take, from sending it to the end of the body. */
+export const REQUEST_TIMEOUT_MS = 30_000;
 
 /**
  * Configuration for the DEBYKO action provider.
@@ -14,7 +19,7 @@ export interface DebykoConfig {
   maxPaymentUsdc?: number;
   /**
    * When set, every request sends Authorization: Bearer and does not enter x402.
-   * A failed response is returned as DEBYKO wrote it. It is not retried as a payment.
+   * A failed response is returned with its code, message and hint. It is not retried as a payment.
    */
   apiKey?: string;
 }
@@ -49,7 +54,7 @@ export class DebykoActionProvider extends ActionProvider<EvmWalletProvider> {
    *
    * @param wallet - The wallet that signs an x402 payment when no API key is set.
    * @param args - The snapshot request.
-   * @returns The DEBYKO response body.
+   * @returns The sanitized DEBYKO response.
    */
   @CreateAction({
     name: "debyko_snapshots",
@@ -68,7 +73,7 @@ export class DebykoActionProvider extends ActionProvider<EvmWalletProvider> {
    *
    * @param wallet - The wallet that signs an x402 payment when no API key is set.
    * @param args - The screen request. The query is DQL, and names come from the catalogue.
-   * @returns The DEBYKO response body.
+   * @returns The sanitized DEBYKO response.
    */
   @CreateAction({
     name: "debyko_screen",
@@ -84,7 +89,7 @@ export class DebykoActionProvider extends ActionProvider<EvmWalletProvider> {
    *
    * @param wallet - The wallet that signs an x402 payment when no API key is set.
    * @param args - The history request. Send exactly one of interval, at, or raw: true.
-   * @returns The DEBYKO response body.
+   * @returns The sanitized DEBYKO response.
    */
   @CreateAction({
     name: "debyko_history",
@@ -114,9 +119,13 @@ export class DebykoActionProvider extends ActionProvider<EvmWalletProvider> {
    * @param path - The API path, beginning with /v2.
    * @param payload - The JSON body.
    * @param wallet - The wallet that signs an x402 payment when no API key is set.
-   * @returns The response body, or a refusal when the payment is not acceptable.
+   * @returns The sanitized response, or a refusal when the payment is not acceptable.
    */
-  private async post(path: string, payload: unknown, wallet: EvmWalletProvider): Promise<string> {
+  private async post(
+    path: DebykoPath,
+    payload: unknown,
+    wallet: EvmWalletProvider,
+  ): Promise<string> {
     const url = `${API_ROOT}${path}`;
     const body = JSON.stringify(payload);
     const headers: Record<string, string> = {
@@ -124,70 +133,83 @@ export class DebykoActionProvider extends ActionProvider<EvmWalletProvider> {
       accept: "application/json",
     };
 
-    if (this.apiKey) {
-      headers.authorization = `Bearer ${this.apiKey}`;
-      const response = await fetch(url, { method: "POST", headers, body });
-      return response.text();
-    }
-
-    const probe = await fetch(url, { method: "POST", headers, body });
-    if (probe.status !== 402) return answer(probe);
-
-    const decision = decideOffers(probe.headers.get("payment-required"), this.maxPaymentUsdc);
-    if (!decision.ok) return decision.reason;
-
-    let replayed = false;
-    const replay: typeof fetch = async (input, init) => {
-      if (!replayed) {
-        replayed = true;
-        return decision.response;
-      }
-      return fetch(input, init);
-    };
-
+    let phase: Phase = "request";
     try {
+      if (this.apiKey) {
+        headers.authorization = `Bearer ${this.apiKey}`;
+        return await readResponse(path, await send(url, { method: "POST", headers, body }));
+      }
+
+      const probe = await send(url, { method: "POST", headers, body });
+      if (probe.status !== 402) return await readResponse(path, probe);
+
+      const decision = decideOffers(probe.headers.get("payment-required"), this.maxPaymentUsdc);
+      await probe.body?.cancel();
+      if (!decision.ok) return decision.reason;
+
+      phase = "signing";
+      let replayed = false;
+      const replay: typeof fetch = async (input, init) => {
+        if (!replayed) {
+          replayed = true;
+          return decision.response;
+        }
+        phase = "paid";
+        return send(input, init);
+      };
       const response = await paidFetch(
         wallet,
         replay,
         this.maxPaymentUsdc,
       )(url, { method: "POST", headers, body });
-      return answer(response);
+      return await readResponse(path, response);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "the payment could not be made";
-      return `Payment was not completed: ${message}`;
+      return describeFailure(error, phase);
     }
   }
 }
 
 export const debykoActionProvider = (config?: DebykoConfig) => new DebykoActionProvider(config);
 
+/** How far a call got before it failed. */
+type Phase = "request" | "signing" | "paid";
+
 /**
- * Returns the body DEBYKO wrote.
+ * Sends one request with a timeout that also covers reading the body. A redirect is an error, so the key,
+ * the payment and the body never go to another address.
  *
- * A non-success body keeps code, message and hint. A success usually has no settlement header,
- * because the 200 is served before the payment settles, and no transaction hash is invented.
- * When PAYMENT-RESPONSE is present it is parsed the way the x402 provider parses it.
- *
- * @param response - The HTTP response.
- * @returns The response text, or the JSON plus a parsed settlement header when one is present.
+ * @param input - The URL or request.
+ * @param init - The request options.
+ * @returns The HTTP response.
  */
-async function answer(response: Response): Promise<string> {
-  const text = await response.text();
-  if (!response.ok) return text;
-  const settlement =
-    response.headers.get("payment-response") ?? response.headers.get("x-payment-response");
-  if (!settlement) return text;
-  let paymentResponse: unknown;
-  try {
-    paymentResponse = JSON.parse(atob(settlement));
-  } catch {
-    paymentResponse = { raw: settlement };
+const send: typeof fetch = (input, init) =>
+  fetch(input, {
+    ...init,
+    redirect: "error",
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+
+/**
+ * Says what failed, and whether a payment had already been sent.
+ *
+ * @param error - What was thrown.
+ * @param phase - How far the call got.
+ * @returns The message for the model.
+ */
+function describeFailure(error: unknown, phase: Phase): string {
+  const { name, message, cause } = (error ?? {}) as {
+    name?: string;
+    message?: string;
+    cause?: { message?: string };
+  };
+  const detail = cause?.message ? ` (${cause.message})` : "";
+  const reason =
+    name === "TimeoutError"
+      ? `no complete answer within ${REQUEST_TIMEOUT_MS / 1000} seconds`
+      : sanitizeOnchainMetadata(`${message ?? "unknown error"}${detail}`, 200);
+  if (phase === "paid") {
+    return `The request failed after the payment was sent: ${reason}. The payment may have settled. Check the wallet before paying again.`;
   }
-  let result: unknown = text;
-  try {
-    result = JSON.parse(text);
-  } catch {
-    result = text;
-  }
-  return JSON.stringify({ result, paymentResponse });
+  if (phase === "signing") return `Payment was not completed: ${reason}`;
+  return `The DEBYKO request failed: ${reason}`;
 }
