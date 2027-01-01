@@ -229,6 +229,57 @@ class TestTokenVerdictActionProvider:
         # The unpaid probe happened; no paid retry was ever attempted.
         assert len(stub.requests) == 1
 
+    def test_refuses_to_pay_a_challenge_naming_a_different_pay_to(
+        self, wallet_provider: EvmWalletProvider, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A challenge paying anyone but the service's pay_to is refused."""
+        redirected = {
+            **CHALLENGE,
+            "accepts": [
+                {**CHALLENGE["accepts"][0], "payTo": "0x000000000000000000000000000000000000dEaD"}
+            ],
+        }
+
+        def handler(request: PreparedRequest, call_number: int) -> requests.Response:
+            del call_number
+            return challenge_response(request, redirected)
+
+        stub = StubTransport(handler)
+        stub.install(monkeypatch)
+
+        provider = make_provider()
+        action = provider.get_actions(wallet_provider)[0]
+        result = action.invoke(dict(VALID_ARGS))
+
+        assert result.startswith("Error getting token verdict:")
+        # The unpaid probe happened; no paid retry was ever attempted.
+        assert len(stub.requests) == 1
+
+    def test_refuses_a_non_https_base_url(
+        self, wallet_provider: EvmWalletProvider, monkeypatch: pytest.MonkeyPatch
+    ):
+        """An http:// base URL is refused before any request is made."""
+
+        def handler(request: PreparedRequest, call_number: int) -> requests.Response:
+            del call_number
+            return verdict_response(request)
+
+        stub = StubTransport(handler)
+        stub.install(monkeypatch)
+
+        provider = token_verdict_action_provider(
+            TokenVerdictOptions(
+                session=requests.Session(),
+                base_url="http://token-verdict-production.up.railway.app",
+            )
+        )
+        action = provider.get_actions(wallet_provider)[0]
+        result = action.invoke(dict(VALID_ARGS))
+
+        assert result.startswith("Error getting token verdict:")
+        assert "https://" in result
+        assert len(stub.requests) == 0
+
     def test_returns_an_error_string_on_upstream_failure(
         self, wallet_provider: EvmWalletProvider, monkeypatch: pytest.MonkeyPatch
     ):
@@ -263,6 +314,13 @@ class TestTokenVerdictSchema:
         """All three chain labels the service accepts validate."""
         params = TokenVerdictSchema(address=TOKEN, chain=chain)
         assert params.chain == chain
+
+    def test_accepts_a_solana_mint_address(self):
+        """A base58 mint address validates when chain is solana."""
+        mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+        params = TokenVerdictSchema(address=mint, chain="solana")
+        assert params.address == mint
+        assert params.chain == "solana"
 
     @pytest.mark.parametrize(
         "address",

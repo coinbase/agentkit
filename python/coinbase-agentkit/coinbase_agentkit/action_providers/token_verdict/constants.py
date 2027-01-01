@@ -12,3 +12,8 @@ TOKEN_VERDICT_PRICE = "$0.02"
 BASE_NETWORK = "eip155:8453"
 BASE_USDC_ADDRESS = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 USDC_DECIMALS = 6
+
+# The only recipient Token Verdict payments may go to. The spend guard
+# pins this address: a challenge naming any other pay_to is refused
+# before anything is signed.
+TOKEN_VERDICT_PAY_TO = "0xb33552AD6a8Db13Da464674C40b90A82f80C79D5"

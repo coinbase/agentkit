@@ -38,7 +38,7 @@ class TokenVerdictActionProvider(ActionProvider[EvmWalletProvider]):
     generic provider is a general-purpose rail for calling any x402
     endpoint, while this one is a dedicated, typed action for a single
     service, with the service's real request contract as its schema and a
-    spend guard pinned to the service's known price.
+    spend guard pinned to the service's known price and pay_to.
     """
 
     def __init__(self, options: TokenVerdictOptions | None = None):

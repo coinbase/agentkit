@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 ADDRESS_PATTERN = re.compile(r"^0x[a-fA-F0-9]{40}$")
+BASE58_PATTERN = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
 
 class TokenVerdictSchema(BaseModel):
@@ -21,7 +22,9 @@ class TokenVerdictSchema(BaseModel):
     address: str = Field(
         ...,
         description=(
-            "The token contract address to get a verdict for " "(0x-prefixed, 40 hex characters)."
+            "The token contract address to get a verdict for: a 0x-prefixed, "
+            "40-hex-character address on base/ethereum, or a base58 mint "
+            "address on solana."
         ),
     )
     chain: Literal["base", "ethereum", "solana"] = Field(
@@ -44,9 +47,12 @@ class TokenVerdictSchema(BaseModel):
             The validated address.
 
         Raises:
-            ValueError: If the address is not a 0x-prefixed 40-hex-character address.
+            ValueError: If the address is neither a 0x-prefixed
+                40-hex-character address nor a base58 mint address.
 
         """
-        if not ADDRESS_PATTERN.match(value):
-            raise ValueError("address must be a 0x token contract address")
+        if not ADDRESS_PATTERN.match(value) and not BASE58_PATTERN.match(value):
+            raise ValueError(
+                "address must be a 0x token contract address or a base58 Solana mint address"
+            )
         return value
