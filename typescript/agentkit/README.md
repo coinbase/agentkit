@@ -542,6 +542,15 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>ImagineArt</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>generate_image</code></td>
+    <td width="768">Generates an image from a text prompt with ImagineArt and returns its URL, e.g. as NFT artwork.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Pyth</strong></summary>
 <table width="100%">
 <tr>
