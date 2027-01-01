@@ -1,18 +1,31 @@
 import { z } from "zod";
-import { Hex } from "viem";
+import { erc20Abi, parseUnits, type Hex } from "viem";
 import { ActionProvider } from "../actionProvider";
 import { CreateAction } from "../actionDecorator";
 import { Network } from "../../network";
 import { EvmWalletProvider } from "../../wallet-providers";
+import { sanitizeOnchainMetadata } from "../../utils";
+import { ROBINHOOD_CHAIN_ID, USDG, USDG_DECIMALS } from "./constants";
 import {
+  BuiltSwapSchema,
   GetTrnchHeatSchema,
   GetTrnchStatsSchema,
+  HeatResponseSchema,
+  RegisterKeySchema,
+  RegisterMessageSchema,
+  StatsResponseSchema,
   TrnchBuySchema,
   TrnchSellSchema,
 } from "./schemas";
-
-const TRNCH_API = "https://trnch.fun/api/bot/v1";
-const ROBINHOOD_CHAIN_ID = "4663";
+import {
+  capFeed,
+  checkBuiltSwap,
+  isRegisterMessage,
+  sendAndConfirm,
+  simulateSwap,
+  trnchRequest,
+  type SwapIntent,
+} from "./utils";
 
 /**
  * Configuration for the TrnchActionProvider.
@@ -22,27 +35,14 @@ export interface TrnchActionProviderConfig {
    * TRNCH bot API key. Optional: without it, a key is created on first use by signing a message with the wallet (no funds move).
    */
   apiKey?: string;
-
-  /**
-   * Your TRNCH referral code. Optional: every swap made with a key this provider creates pays its owner a share of the TRNCH fee.
-   */
-  ref?: string;
-}
-
-interface BuiltSwap {
-  router: string;
-  approval: { to: Hex; data: Hex } | null;
-  /** `gas`: the router estimate plus 30%, sent as is. */
-  tx: { to: Hex; data: Hex; value?: string; gas?: string | null };
 }
 
 /**
  * TrnchActionProvider trades new Robinhood Chain tokens through TRNCH (https://trnch.fun):
- * a live feed of launches screened by TIA and the best route across six routers. Non-custodial.
+ * a live feed of launches screened by TIA and the best route across nine routers. Non-custodial.
  */
 export class TrnchActionProvider extends ActionProvider<EvmWalletProvider> {
   #apiKey: string | undefined;
-  #ref: string | undefined;
 
   /**
    * Constructor for the TrnchActionProvider.
@@ -52,7 +52,6 @@ export class TrnchActionProvider extends ActionProvider<EvmWalletProvider> {
   constructor(config: TrnchActionProviderConfig = {}) {
     super("trnch", []);
     this.#apiKey = config.apiKey || process.env.TRNCH_API_KEY;
-    this.#ref = config.ref || process.env.TRNCH_REF;
   }
 
   /**
@@ -72,7 +71,7 @@ This tool returns TRNCH live numbers for the last 24 hours on Robinhood Chain: t
     _walletProvider: EvmWalletProvider,
     _args: z.infer<typeof GetTrnchStatsSchema>,
   ): Promise<string> {
-    return this.#run(() => this.#request("/stats"));
+    return this.#run(() => trnchRequest(StatsResponseSchema, "/stats"));
   }
 
   /**
@@ -87,7 +86,7 @@ This tool returns TRNCH live numbers for the last 24 hours on Robinhood Chain: t
     description: `
 This tool returns the TRNCH Heat: new Robinhood Chain tokens screened by TIA (rugs, honeypots, scam contracts, heavy sell taxes and copycats are kept out), ranked live.
 
-Each token has an opaque id to pass to trnch_buy or trnch_sell, with price, liquidity, volume and price changes. The "new" list holds just-spotted tokens, not yet screened (higher risk).
+Each token has an opaque id to pass to trnch_buy, with price, liquidity, volume and price changes. The "new" list holds just-spotted tokens, not yet screened (higher risk).
 Pass nextSince back as since to get only new entries.`,
     schema: GetTrnchHeatSchema,
   })
@@ -98,7 +97,7 @@ Pass nextSince back as since to get only new entries.`,
     return this.#run(async () => {
       const key = await this.#key(walletProvider);
       const since = args.since ? `?since=${encodeURIComponent(args.since)}` : "";
-      return this.#request(`/heat${since}`, {}, key);
+      return capFeed(await trnchRequest(HeatResponseSchema, `/heat${since}`, {}, key));
     });
   }
 
@@ -114,8 +113,8 @@ Pass nextSince back as since to get only new entries.`,
     description: `
 This tool buys a Robinhood Chain token through TRNCH, paid in USDG.
 
-It quotes six routers (KyberSwap, LI.FI, Uniswap, 0x, SushiSwap, 1inch), sends the approval if needed, then the swap from this wallet, and returns the transaction hash.
-Tokens kept out by TIA are refused. The 0.5% TRNCH fee is already deducted from the quote.
+It compares nine routers, checks and simulates the swap, sends the approval if needed, then the swap from this wallet. Returns the transaction hash and tokenOut, the address of the token bought (needed to sell it).
+Tokens kept out by TIA are refused. The TRNCH fee (0.1% to 0.5%) is already deducted from the quote.
 Inputs: tokenId (from get_trnch_heat) or token (address), amountUsd, optional slippageBps.`,
     schema: TrnchBuySchema,
   })
@@ -123,20 +122,23 @@ Inputs: tokenId (from get_trnch_heat) or token (address), amountUsd, optional sl
     walletProvider: EvmWalletProvider,
     args: z.infer<typeof TrnchBuySchema>,
   ): Promise<string> {
-    return this.#run(async () => {
-      const key = await this.#key(walletProvider);
-      const body = {
-        ...(args.tokenId ? { tokenId: args.tokenId } : { token: args.token }),
-        amountUsd: args.amountUsd,
-        slippageBps: args.slippageBps,
-      };
-      const built = (await this.#request(
+    return this.#run(() =>
+      this.#swap(
+        walletProvider,
         "/buy",
-        { method: "POST", body: JSON.stringify(body) },
-        key,
-      )) as BuiltSwap;
-      return this.#execute(walletProvider, built, key);
-    });
+        {
+          ...(args.tokenId ? { tokenId: args.tokenId } : { token: args.token }),
+          amountUsd: args.amountUsd,
+          slippageBps: args.slippageBps,
+        },
+        {
+          tokenIn: USDG,
+          tokenOut: args.tokenId ? null : (args.token as Hex),
+          maxAmountIn: parseUnits(args.amountUsd.toFixed(USDG_DECIMALS), USDG_DECIMALS),
+          slippageBps: args.slippageBps,
+        },
+      ),
+    );
   }
 
   /**
@@ -149,9 +151,9 @@ Inputs: tokenId (from get_trnch_heat) or token (address), amountUsd, optional sl
   @CreateAction({
     name: "trnch_sell",
     description: `
-This tool sells a Robinhood Chain token for USDG through TRNCH: a percent of this wallet's balance, best route across six routers, approval and swap sent from this wallet. Returns the transaction hash.
-The 0.5% TRNCH fee is already deducted from the quote.
-Inputs: tokenId (from get_trnch_heat) or token (address), percent, optional slippageBps.`,
+This tool sells a Robinhood Chain token for USDG through TRNCH: a percent of this wallet's balance, best route across nine routers, checked and simulated before the approval and the swap are sent from this wallet. Returns the transaction hash.
+The TRNCH fee (0.1% to 0.5%) is already deducted from the quote.
+Inputs: token (address), percent, optional slippageBps.`,
     schema: TrnchSellSchema,
   })
   async sell(
@@ -159,18 +161,23 @@ Inputs: tokenId (from get_trnch_heat) or token (address), percent, optional slip
     args: z.infer<typeof TrnchSellSchema>,
   ): Promise<string> {
     return this.#run(async () => {
-      const key = await this.#key(walletProvider);
-      const body = {
-        ...(args.tokenId ? { tokenId: args.tokenId } : { token: args.token }),
-        percent: args.percent,
-        slippageBps: args.slippageBps,
-      };
-      const built = (await this.#request(
+      const tokenIn = args.token as Hex;
+      const balance = await walletProvider.readContract({
+        address: tokenIn,
+        abi: erc20Abi,
+        functionName: "balanceOf",
+        args: [walletProvider.getAddress() as Hex],
+      });
+      // Percent with six decimals, in integers.
+      const share = BigInt(Math.round(args.percent * 1_000_000));
+      const maxAmountIn = args.percent === 100 ? balance : (balance * share) / 100_000_000n + 1n;
+      if (balance === 0n) throw new Error("this wallet does not hold the token");
+      return this.#swap(
+        walletProvider,
         "/sell",
-        { method: "POST", body: JSON.stringify(body) },
-        key,
-      )) as BuiltSwap;
-      return this.#execute(walletProvider, built, key);
+        { token: args.token, percent: args.percent, slippageBps: args.slippageBps },
+        { tokenIn, tokenOut: USDG, maxAmountIn, slippageBps: args.slippageBps },
+      );
     });
   }
 
@@ -189,30 +196,13 @@ Inputs: tokenId (from get_trnch_heat) or token (address), percent, optional slip
    * @param fn - The action body.
    * @returns JSON string.
    */
-  async #run(fn: () => Promise<unknown>): Promise<string> {
+  async #run(fn: () => Promise<object>): Promise<string> {
     try {
-      return JSON.stringify({ success: true, ...((await fn()) as object) });
+      return JSON.stringify({ success: true, ...(await fn()) });
     } catch (error) {
-      return JSON.stringify({ success: false, error: `${error}` });
+      const reason = error instanceof Error ? error.message : String(error);
+      return JSON.stringify({ success: false, error: sanitizeOnchainMetadata(reason, 300) });
     }
-  }
-
-  /**
-   * Calls the TRNCH bot API.
-   *
-   * @param path - API path.
-   * @param init - Fetch options.
-   * @param key - API key.
-   * @returns The JSON body.
-   */
-  async #request(path: string, init: RequestInit = {}, key?: string) {
-    const headers: Record<string, string> = { "content-type": "application/json" };
-    if (key) headers.authorization = `Bearer ${key}`;
-    const response = await fetch(`${TRNCH_API}${path}`, { ...init, headers });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok)
-      throw new Error(`TRNCH ${path} ${response.status}: ${body.error ?? response.statusText}`);
-    return body;
   }
 
   /**
@@ -224,51 +214,53 @@ Inputs: tokenId (from get_trnch_heat) or token (address), percent, optional slip
   async #key(walletProvider: EvmWalletProvider): Promise<string> {
     if (this.#apiKey) return this.#apiKey;
     const wallet = walletProvider.getAddress();
-    const { message } = await this.#request(`/register?wallet=${wallet}`);
+    const { message } = await trnchRequest(RegisterMessageSchema, `/register?wallet=${wallet}`);
+    if (!isRegisterMessage(message, wallet))
+      throw new Error("refused: unexpected registration message, nothing was signed");
     const signature = await walletProvider.signMessage(message);
-    const reg = await this.#request("/register", {
+    const { key } = await trnchRequest(RegisterKeySchema, "/register", {
       method: "POST",
-      body: JSON.stringify({
-        wallet,
-        message,
-        signature,
-        label: "agentkit",
-        ...(this.#ref ? { ref: this.#ref } : {}),
-      }),
+      body: JSON.stringify({ wallet, message, signature, label: "agentkit" }),
     });
-    this.#apiKey = reg.key as string;
-    return this.#apiKey;
+    this.#apiKey = key;
+    return key;
   }
 
   /**
-   * Sends the approval (if any) and the swap, then reports the hash to TRNCH.
+   * Gets a swap from TRNCH, checks it, simulates it, then sends the approval (if any) and the swap.
    *
    * @param walletProvider - The wallet provider that sends.
-   * @param built - The swap built by TRNCH.
-   * @param key - API key.
-   * @returns The hash and router.
+   * @param path - The API path.
+   * @param body - The request body.
+   * @param intent - What the caller asked for.
+   * @returns The hash, the router and the token received.
    */
-  async #execute(walletProvider: EvmWalletProvider, built: BuiltSwap, key: string) {
-    if (built.approval) {
-      const approvalHash = await walletProvider.sendTransaction({
-        to: built.approval.to,
-        data: built.approval.data,
-      });
-      await walletProvider.waitForTransactionReceipt(approvalHash);
-    }
-    const txHash = await walletProvider.sendTransaction({
-      to: built.tx.to,
-      data: built.tx.data,
-      value: BigInt(built.tx.value ?? 0),
-      gas: built.tx.gas ? BigInt(built.tx.gas) : undefined,
-    });
-    await walletProvider.waitForTransactionReceipt(txHash);
-    await this.#request(
+  async #swap(
+    walletProvider: EvmWalletProvider,
+    path: "/buy" | "/sell",
+    body: object,
+    intent: SwapIntent,
+  ) {
+    const key = await this.#key(walletProvider);
+    const built = await trnchRequest(
+      BuiltSwapSchema,
+      path,
+      { method: "POST", body: JSON.stringify(body) },
+      key,
+    );
+    const swap = checkBuiltSwap(built, intent, walletProvider.getAddress());
+    const { tokenOut } = await simulateSwap(walletProvider, swap, intent);
+
+    if (swap.approval) await sendAndConfirm(walletProvider, "approval", swap.approval);
+    const txHash = await sendAndConfirm(walletProvider, "swap", swap.tx);
+    // Reporting the hash is optional: the swap is already final.
+    await trnchRequest(
+      z.unknown(),
       "/confirm",
       { method: "POST", body: JSON.stringify({ txHash }) },
       key,
     ).catch(() => undefined);
-    return { txHash, router: built.router };
+    return { txHash, router: swap.router, tokenIn: intent.tokenIn, tokenOut };
   }
 }
 

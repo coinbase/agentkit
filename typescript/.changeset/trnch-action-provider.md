@@ -2,4 +2,4 @@
 "@coinbase/agentkit": minor
 ---
 
-Added TRNCH action provider to trade new Robinhood Chain tokens (screened launch feed, best route across six routers)
+Added TRNCH action provider to trade new Robinhood Chain tokens (screened launch feed, best route across nine routers)
