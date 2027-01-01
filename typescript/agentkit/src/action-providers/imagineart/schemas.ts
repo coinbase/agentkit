@@ -17,4 +17,4 @@ export const ImagineArtGenerateImageSchema = z
       .transform(val => val ?? "1:1")
       .describe("Aspect ratio of the image (defaults to 1:1, square suits NFT art)"),
   })
-  .strict();
+  .strip();

@@ -1,4 +1,5 @@
 import { ImagineArtActionProvider } from "./imagineartActionProvider";
+import { ImagineArtGenerateImageSchema } from "./schemas";
 
 // Mocked contract tests: fetch is stubbed, no live ImagineArt generation runs.
 describe("ImagineArtActionProvider", () => {
@@ -24,7 +25,16 @@ describe("ImagineArtActionProvider", () => {
   const jsonResponse = (body: unknown, ok = true, status = 200) => ({
     ok,
     status,
-    json: async () => body,
+    headers: { get: () => null },
+    text: async () => JSON.stringify(body),
+  });
+  const rawResponse = (text: string, ok: boolean, status: number, contentLength?: string) => ({
+    ok,
+    status,
+    headers: {
+      get: (name: string) => (name === "content-length" ? (contentLength ?? null) : null),
+    },
+    text: async () => text,
   });
 
   it("submits, polls, and returns image URLs", async () => {
@@ -52,11 +62,13 @@ describe("ImagineArtActionProvider", () => {
           model: "imagineart-2.0",
           input: { prompt: "a pixel-art fox", aspect_ratio: "1:1" },
         }),
+        redirect: "error",
+        signal: expect.any(AbortSignal),
       }),
     );
     expect(mockFetch).toHaveBeenLastCalledWith(
       "https://api.imagine.art/v1/generations/gen-1/status",
-      expect.anything(),
+      expect.objectContaining({ redirect: "error", signal: expect.any(AbortSignal) }),
     );
   });
 
@@ -104,5 +116,89 @@ describe("ImagineArtActionProvider", () => {
     expect(result.success).toBe(false);
     expect(result.error).toMatch(/Timed out/);
     expect(result.generationId).toBe("gen-4");
+  });
+
+  it("rejects a non-https base URL", () => {
+    expect(
+      () => new ImagineArtActionProvider({ apiKey: "k", baseUrl: "http://api.imagine.art/v1" }),
+    ).toThrow(/https/);
+    expect(() => new ImagineArtActionProvider({ apiKey: "k", baseUrl: "not a url" })).toThrow(
+      /https/,
+    );
+  });
+
+  it("surfaces the HTTP status for a non-JSON error body", async () => {
+    mockFetch.mockResolvedValueOnce(rawResponse("<html>Bad Gateway</html>", false, 502));
+    const result = JSON.parse(await provider().generateImage(args));
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/502/);
+  });
+
+  it("refuses an oversized response", async () => {
+    mockFetch.mockResolvedValueOnce(rawResponse("{}", true, 200, "2000000"));
+    const result = JSON.parse(await provider().generateImage(args));
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/too large/i);
+  });
+
+  it("URL-encodes the generation id in the status path", async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ data: { id: "../admin?x=1" } }, true, 202))
+      .mockResolvedValueOnce(
+        jsonResponse({ data: { status: "completed", images: ["https://cdn.example/a.png"] } }),
+      );
+    const result = JSON.parse(await provider().generateImage(args));
+    expect(result.success).toBe(true);
+    expect(mockFetch).toHaveBeenLastCalledWith(
+      "https://api.imagine.art/v1/generations/..%2Fadmin%3Fx%3D1/status",
+      expect.anything(),
+    );
+  });
+
+  it("drops non-https image URLs", async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ data: { id: "gen-5" } }, true, 202))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          data: {
+            status: "completed",
+            images: ["http://cdn.example/a.png", "https://cdn.example/b.png", "not a url"],
+          },
+        }),
+      );
+    const result = JSON.parse(await provider().generateImage(args));
+    expect(result.imageUrls).toEqual(["https://cdn.example/b.png"]);
+  });
+
+  it("sanitizes upstream error strings", async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ error: "bad\u0000\u202Ething" }, false, 400));
+    const result = JSON.parse(await provider().generateImage(args));
+    expect(result.error).toBe("badthing");
+  });
+
+  it("handles malformed upstream shapes without throwing", async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ data: { id: 42 } }, true, 202));
+    const noId = JSON.parse(await provider().generateImage(args));
+    expect(noId.success).toBe(false);
+    expect(noId.error).toMatch(/generation id/);
+
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ data: { id: "gen-6" } }, true, 202))
+      .mockResolvedValueOnce(
+        jsonResponse({ data: { status: "completed", images: "https://cdn.example/a.png" } }),
+      );
+    const badImages = JSON.parse(await provider().generateImage(args));
+    expect(badImages.success).toBe(false);
+    expect(badImages.error).toMatch(/without returning/);
+  });
+
+  it("strips unknown schema keys instead of rejecting them", () => {
+    const parsed = ImagineArtGenerateImageSchema.parse({
+      prompt: "a fox",
+      model: null,
+      aspectRatio: null,
+      unexpected: true,
+    });
+    expect(parsed).toEqual({ prompt: "a fox", model: "imagineart-2.0", aspectRatio: "1:1" });
   });
 });

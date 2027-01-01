@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sanitizeOnchainMetadata } from "../../utils";
 import { ActionProvider } from "../actionProvider";
 import { CreateAction } from "../actionDecorator";
 import { ImagineArtGenerateImageSchema } from "./schemas";
@@ -6,6 +7,10 @@ import { ImagineArtGenerateImageSchema } from "./schemas";
 const DEFAULT_BASE_URL = "https://api.imagine.art/v1";
 const DEFAULT_POLL_INTERVAL_MS = 3000;
 const DEFAULT_MAX_POLL_ATTEMPTS = 40;
+const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_RESPONSE_BYTES = 1_000_000;
+const MAX_ERROR_LENGTH = 500;
+const MAX_GENERATION_ID_LENGTH = 200;
 
 /**
  * Configuration for the ImagineArt action provider.
@@ -13,7 +18,7 @@ const DEFAULT_MAX_POLL_ATTEMPTS = 40;
 export interface ImagineArtActionProviderConfig {
   /** ImagineArt API key. Falls back to the IMAGINE_API_KEY environment variable. */
   apiKey?: string;
-  /** API base URL. Defaults to https://api.imagine.art/v1 */
+  /** API base URL, must use https://. Defaults to https://api.imagine.art/v1 */
   baseUrl?: string;
   /** Delay between generation status polls, in milliseconds. */
   pollIntervalMs?: number;
@@ -34,11 +39,57 @@ interface GenerationResponse {
 }
 
 const errorMessage = (body: GenerationResponse, status: number): string => {
-  if (typeof body.error === "string") return body.error;
-  if (body.error?.message) return body.error.message;
-  if (body.data?.error) return body.data.error;
-  return `HTTP error! status: ${status}`;
+  const raw =
+    typeof body.error === "string" ? body.error : (body.error?.message ?? body.data?.error);
+  return typeof raw === "string" && raw
+    ? sanitizeOnchainMetadata(raw, MAX_ERROR_LENGTH)
+    : `HTTP error! status: ${status}`;
 };
+
+/**
+ * Reads a response body as JSON, refusing bodies over the size cap so a
+ * malformed or hostile upstream cannot flood the agent with output.
+ * Returns an error string instead of throwing on oversized or non-JSON
+ * bodies, so callers can still surface the HTTP status.
+ */
+const readGenerationResponse = async (
+  response: Response,
+): Promise<{ body?: GenerationResponse; error?: string }> => {
+  const declaredLength = Number(response.headers?.get?.("content-length"));
+  if (declaredLength > MAX_RESPONSE_BYTES) {
+    return { error: `ImagineArt response too large (over ${MAX_RESPONSE_BYTES} bytes).` };
+  }
+  let text: string;
+  if (response.body?.getReader) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let total = 0;
+    text = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return { error: `ImagineArt response too large (over ${MAX_RESPONSE_BYTES} bytes).` };
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+  } else {
+    text = await response.text();
+    if (new TextEncoder().encode(text).byteLength > MAX_RESPONSE_BYTES) {
+      return { error: `ImagineArt response too large (over ${MAX_RESPONSE_BYTES} bytes).` };
+    }
+  }
+  try {
+    return { body: JSON.parse(text) as GenerationResponse };
+  } catch {
+    return { error: "ImagineArt returned a non-JSON response." };
+  }
+};
+
+type ApiResult = { body: GenerationResponse } | { error: string };
 
 /**
  * ImagineArtActionProvider generates images from text prompts with the
@@ -59,9 +110,56 @@ export class ImagineArtActionProvider extends ActionProvider {
   constructor(config: ImagineArtActionProviderConfig = {}) {
     super("imagineart", []);
     this.apiKey = config.apiKey ?? process.env.IMAGINE_API_KEY;
-    this.baseUrl = (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/$/, "");
+    const baseUrl = (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+    let parsedBaseUrl: URL;
+    try {
+      parsedBaseUrl = new URL(baseUrl);
+    } catch {
+      throw new Error(`ImagineArt baseUrl must be a valid https:// URL, got: ${baseUrl}`);
+    }
+    if (parsedBaseUrl.protocol !== "https:") {
+      throw new Error(`ImagineArt baseUrl must use https://, got: ${baseUrl}`);
+    }
+    this.baseUrl = baseUrl;
     this.pollIntervalMs = config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.maxPollAttempts = config.maxPollAttempts ?? DEFAULT_MAX_POLL_ATTEMPTS;
+  }
+
+  private async request(path: string, init: RequestInit): Promise<ApiResult> {
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}${path}`, {
+        ...init,
+        // The bearer key goes on every request, so never follow a redirect
+        // to another origin, and never hang indefinitely on one call.
+        redirect: "error",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (error) {
+      return {
+        error: `Request failed: ${sanitizeOnchainMetadata(String(error), MAX_ERROR_LENGTH)}`,
+      };
+    }
+    let body: GenerationResponse | undefined;
+    let error: string | undefined;
+    try {
+      ({ body, error } = await readGenerationResponse(response));
+    } catch (readError) {
+      return {
+        error: `Request failed: ${sanitizeOnchainMetadata(String(readError), MAX_ERROR_LENGTH)}`,
+      };
+    }
+    if (!response.ok) {
+      return {
+        error: body
+          ? errorMessage(body, response.status)
+          : `HTTP error! status: ${response.status}`,
+      };
+    }
+    if (!body) {
+      return { error: error ?? "ImagineArt returned an empty response." };
+    }
+    return { body };
   }
 
   /**
@@ -95,25 +193,23 @@ Generation is asynchronous on the ImagineArt side; this action polls until the i
       "Content-Type": "application/json",
     };
 
-    let submitted: GenerationResponse;
-    try {
-      const response = await fetch(`${this.baseUrl}/image/generate`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model: args.model,
-          input: { prompt: args.prompt, aspect_ratio: args.aspectRatio },
-        }),
-      });
-      submitted = (await response.json()) as GenerationResponse;
-      if (!response.ok) {
-        return JSON.stringify({ success: false, error: errorMessage(submitted, response.status) });
-      }
-    } catch (error) {
-      return JSON.stringify({ success: false, error: `Request failed: ${String(error)}` });
+    const submitted = await this.request("/image/generate", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: args.model,
+        input: { prompt: args.prompt, aspect_ratio: args.aspectRatio },
+      }),
+    });
+    if ("error" in submitted) {
+      return JSON.stringify({ success: false, error: submitted.error });
     }
 
-    const generationId = submitted.data?.id ?? submitted.id;
+    const rawGenerationId = submitted.body.data?.id ?? submitted.body.id;
+    const generationId =
+      typeof rawGenerationId === "string"
+        ? sanitizeOnchainMetadata(rawGenerationId, MAX_GENERATION_ID_LENGTH)
+        : "";
     if (!generationId) {
       return JSON.stringify({
         success: false,
@@ -125,43 +221,37 @@ Generation is asynchronous on the ImagineArt side; this action polls until the i
       if (attempt > 0 && this.pollIntervalMs > 0) {
         await new Promise(resolve => setTimeout(resolve, this.pollIntervalMs));
       }
-      let statusBody: GenerationResponse;
-      try {
-        const response = await fetch(`${this.baseUrl}/generations/${generationId}/status`, {
-          headers,
-        });
-        statusBody = (await response.json()) as GenerationResponse;
-        if (!response.ok) {
-          return JSON.stringify({
-            success: false,
-            generationId,
-            error: errorMessage(statusBody, response.status),
-          });
-        }
-      } catch (error) {
-        return JSON.stringify({
-          success: false,
-          generationId,
-          error: `Request failed: ${String(error)}`,
-        });
+      const statusResult = await this.request(
+        `/generations/${encodeURIComponent(generationId)}/status`,
+        { headers },
+      );
+      if ("error" in statusResult) {
+        return JSON.stringify({ success: false, generationId, error: statusResult.error });
       }
+      const statusBody = statusResult.body;
 
       const status = (statusBody.data?.status ?? statusBody.status ?? "").toLowerCase();
-      const imageUrls = (statusBody.data?.images ?? [])
+      const images = statusBody.data?.images;
+      const imageUrls = (Array.isArray(images) ? images : [])
         .map(image => (typeof image === "string" ? image : image.url))
-        .filter((url): url is string => Boolean(url));
+        .filter((url): url is string => {
+          if (!url) return false;
+          try {
+            return new URL(url).protocol === "https:";
+          } catch {
+            return false;
+          }
+        });
 
       if (imageUrls.length > 0) {
         return JSON.stringify({ success: true, generationId, model: args.model, imageUrls });
       }
       if (["failed", "error", "cancelled", "canceled"].includes(status)) {
+        const message = errorMessage(statusBody, 200);
         return JSON.stringify({
           success: false,
           generationId,
-          error:
-            errorMessage(statusBody, 200) === "HTTP error! status: 200"
-              ? `Generation ${status}.`
-              : errorMessage(statusBody, 200),
+          error: message === "HTTP error! status: 200" ? `Generation ${status}.` : message,
         });
       }
       if (["completed", "complete", "succeeded", "success"].includes(status)) {
