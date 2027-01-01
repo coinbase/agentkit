@@ -1,14 +1,77 @@
 import { z } from "zod";
 import { ActionProvider } from "../actionProvider";
 import { CreateAction } from "../actionDecorator";
+import { sanitizeOnchainMetadata } from "../../utils";
 import { CheckBotSchema, CheckPaymentSchema, ReportDeliverySchema } from "./schemas";
-import { KEPTVOW_BASE_URL, KEPTVOW_TIMEOUT_MS } from "./constants";
+import {
+  KEPTVOW_BASE_URL,
+  KEPTVOW_MAX_RESPONSE_BYTES,
+  KEPTVOW_MAX_TEXT_LENGTH,
+  KEPTVOW_TIMEOUT_MS,
+} from "./constants";
 import {
   KeptvowActionProviderConfig,
   KeptvowCheckResponse,
   KeptvowReportResponse,
   KeptvowTrustResponse,
 } from "./types";
+
+/**
+ * Cleans a text field of an answer before it reaches the agent: control, zero-width and
+ * bidirectional characters are removed, and its length is capped.
+ *
+ * @param value - The field as it came from the API
+ * @returns The cleaned text, or undefined when the field is missing, empty or not text
+ */
+const cleanText = (value: unknown): string | undefined =>
+  (typeof value === "string" && sanitizeOnchainMetadata(value, KEPTVOW_MAX_TEXT_LENGTH)) ||
+  undefined;
+
+/**
+ * Resolves a link from an answer, accepting it only when it stays on Keptvow's own origin.
+ *
+ * @param link - The link as it came from the API: a path, or an absolute URL
+ * @returns The absolute URL, or undefined when it is missing, malformed or points anywhere else
+ */
+const keptvowUrl = (link: unknown): string | undefined => {
+  if (typeof link !== "string" || !link) {
+    return undefined;
+  }
+  try {
+    const url = new URL(link, KEPTVOW_BASE_URL);
+    return url.origin === new URL(KEPTVOW_BASE_URL).origin ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Reads an answer as text, giving up as soon as it is larger than allowed.
+ *
+ * @param response - The response to read
+ * @returns The body as text
+ */
+const readCapped = async (response: Response): Promise<string> => {
+  if (!response.body) {
+    return "";
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      return text + decoder.decode();
+    }
+    size += value.byteLength;
+    if (size > KEPTVOW_MAX_RESPONSE_BYTES) {
+      await reader.cancel();
+      throw new Error("the answer is too large");
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+};
 
 /**
  * KeptvowActionProvider is an action provider for Keptvow (keptvow.com), which reads public
@@ -61,16 +124,16 @@ Important notes:
       }
       const { ok, status, data } = await this.request<KeptvowCheckResponse>(`/v1/check?${query}`);
       if (!ok) {
-        return `Error checking payment: ${data.error ?? `HTTP ${status}`}`;
+        return `Error checking payment: ${cleanText(data.error) ?? `HTTP ${status}`}`;
       }
 
       return JSON.stringify(
         {
-          verdict: data.verdict,
-          advice: data.advice,
-          payTo: data.pay_to ?? args.payTo,
-          ...(data.sanctions_list ? { sanctionsList: data.sanctions_list } : {}),
-          details: data.wallet_page ? new URL(data.wallet_page, KEPTVOW_BASE_URL).href : undefined,
+          verdict: cleanText(data.verdict),
+          advice: cleanText(data.advice),
+          payTo: cleanText(data.pay_to) ?? args.payTo,
+          sanctionsList: cleanText(data.sanctions_list),
+          details: keptvowUrl(data.wallet_page),
         },
         null,
         2,
@@ -104,15 +167,18 @@ Important notes:
         `/v1/trust/${encodeURIComponent(args.agentId.trim())}`,
       );
       if (!ok) {
-        return `Error checking bot: ${data.error ?? `HTTP ${status}`}`;
+        return `Error checking bot: ${cleanText(data.error) ?? `HTTP ${status}`}`;
       }
 
       return JSON.stringify(
         {
-          agentId: data.agent_id ?? args.agentId,
-          trustLevel: data.trust_level,
-          score: data.score,
-          reasons: (data.reasons ?? []).slice(0, 5),
+          agentId: cleanText(data.agent_id) ?? args.agentId,
+          trustLevel: cleanText(data.trust_level),
+          score: typeof data.score === "number" ? data.score : undefined,
+          reasons: (Array.isArray(data.reasons) ? data.reasons : [])
+            .map(cleanText)
+            .filter(reason => reason !== undefined)
+            .slice(0, 5),
         },
         null,
         2,
@@ -151,10 +217,14 @@ Important notes:
         ...(args.payTo ? { pay_to: args.payTo.trim() } : {}),
       });
       if (!ok) {
-        return `Error reporting delivery: ${data.error ?? `HTTP ${status}`}`;
+        return `Error reporting delivery: ${cleanText(data.error) ?? `HTTP ${status}`}`;
       }
 
-      return JSON.stringify({ status: data.status, note: data.note }, null, 2);
+      return JSON.stringify(
+        { status: cleanText(data.status), note: cleanText(data.note) },
+        null,
+        2,
+      );
     } catch (error: unknown) {
       return `Error reporting delivery: ${error instanceof Error ? error.message : String(error)}`;
     }
@@ -191,9 +261,17 @@ Important notes:
         ...(this.apiKey ? { "X-Api-Key": this.apiKey } : {}),
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
+      // Never follow a redirect: it could carry the API key to another host.
+      redirect: "error",
       signal: AbortSignal.timeout(KEPTVOW_TIMEOUT_MS),
     });
-    const data = ((await response.json().catch(() => ({}))) ?? {}) as T;
+    const text = await readCapped(response);
+    let data = {} as T;
+    try {
+      data = (JSON.parse(text) ?? {}) as T;
+    } catch {
+      // Not JSON: the caller falls back to the HTTP status.
+    }
     return { ok: response.ok, status: response.status, data };
   }
 }

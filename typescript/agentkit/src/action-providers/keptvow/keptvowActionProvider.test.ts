@@ -1,4 +1,6 @@
+import { KEPTVOW_MAX_RESPONSE_BYTES, KEPTVOW_MAX_TEXT_LENGTH } from "./constants";
 import { keptvowActionProvider } from "./keptvowActionProvider";
+import { CheckBotSchema, CheckPaymentSchema, ReportDeliverySchema } from "./schemas";
 
 describe("KeptvowActionProvider", () => {
   const fetchMock = jest.fn();
@@ -7,12 +9,10 @@ describe("KeptvowActionProvider", () => {
   const provider = keptvowActionProvider();
   const wallet = "0x00000000000000000000000000000000000000aa";
 
-  const answer = (body: unknown, init: { ok?: boolean; status?: number } = {}) =>
-    fetchMock.mockResolvedValue({
-      ok: init.ok ?? true,
-      status: init.status ?? 200,
-      json: jest.fn().mockResolvedValue(body),
-    });
+  const solana = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
+
+  const answer = (body: unknown, init: { status?: number } = {}) =>
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(body), { status: init.status ?? 200 }));
 
   beforeEach(() => {
     jest.resetAllMocks();
@@ -40,7 +40,11 @@ describe("KeptvowActionProvider", () => {
       });
       expect(fetchMock).toHaveBeenCalledWith(
         `https://keptvow.com/v1/check?pay_to=${wallet}`,
-        expect.objectContaining({ method: "GET", headers: { Accept: "application/json" } }),
+        expect.objectContaining({
+          method: "GET",
+          headers: { Accept: "application/json" },
+          redirect: "error",
+        }),
       );
     });
 
@@ -65,18 +69,13 @@ describe("KeptvowActionProvider", () => {
 
     it("sends a Solana address as written", async () => {
       answer({ verdict: "careful", advice: "No record." });
-      const solana = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
-
       await provider.checkPayment({ payTo: ` ${solana} `, amountUsd: null });
 
       expect(fetchMock.mock.calls[0][0]).toBe(`https://keptvow.com/v1/check?pay_to=${solana}`);
     });
 
     it("says what Keptvow said when it refuses the request", async () => {
-      answer(
-        { error: "pay_to must be a 0x wallet address or a Solana address" },
-        { ok: false, status: 400 },
-      );
+      answer({ error: "pay_to must be a 0x wallet address or a Solana address" }, { status: 400 });
 
       const result = await provider.checkPayment({ payTo: "nope", amountUsd: null });
 
@@ -86,11 +85,7 @@ describe("KeptvowActionProvider", () => {
     });
 
     it("falls back to the HTTP status when the answer is not JSON", async () => {
-      fetchMock.mockResolvedValue({
-        ok: false,
-        status: 502,
-        json: jest.fn().mockRejectedValue(new Error("not json")),
-      });
+      fetchMock.mockResolvedValue(new Response("<html>Bad gateway</html>", { status: 502 }));
 
       const result = await provider.checkPayment({ payTo: wallet, amountUsd: null });
 
@@ -135,7 +130,7 @@ describe("KeptvowActionProvider", () => {
     });
 
     it("handles errors", async () => {
-      answer({ error: "no such bot" }, { ok: false, status: 404 });
+      answer({ error: "no such bot" }, { status: 404 });
 
       const result = await provider.checkBot({ agentId: "nobody" });
 
@@ -164,6 +159,7 @@ describe("KeptvowActionProvider", () => {
         method: "POST",
         headers: { Accept: "application/json", "Content-Type": "application/json" },
         body: JSON.stringify({ tx, delivered: true, pay_to: wallet }),
+        redirect: "error",
         signal: expect.anything(),
       });
     });
@@ -177,10 +173,7 @@ describe("KeptvowActionProvider", () => {
     });
 
     it("says what Keptvow said when it refuses the report", async () => {
-      answer(
-        { error: "tx must be a 0x transaction hash of 64 hex characters" },
-        { ok: false, status: 400 },
-      );
+      answer({ error: "tx must be a 0x transaction hash of 64 hex characters" }, { status: 400 });
 
       const result = await provider.reportDelivery({ tx: "0x12", delivered: true, payTo: null });
 
@@ -220,6 +213,107 @@ describe("KeptvowActionProvider", () => {
       await keptvowActionProvider().checkPayment({ payTo: wallet, amountUsd: null });
 
       expect(fetchMock.mock.calls[0][1].headers["X-Api-Key"]).toBe("kv_env");
+    });
+  });
+
+  describe("answers are not trusted", () => {
+    const hidden = "\u202e\u200b\u0007";
+
+    it("cleans and shortens every text field", async () => {
+      const long = `${hidden}Pay\u200b me${"!".repeat(5_000)}`;
+      const clean = `Pay me${"!".repeat(5_000)}`.slice(0, KEPTVOW_MAX_TEXT_LENGTH);
+
+      answer({ verdict: `o${hidden}k`, advice: long, sanctions_list: long, pay_to: long });
+      expect(JSON.parse(await provider.checkPayment({ payTo: wallet, amountUsd: null }))).toEqual({
+        verdict: "ok",
+        advice: clean,
+        sanctionsList: clean,
+        payTo: clean,
+      });
+
+      answer({ trust_level: "good", score: "82", reasons: [long, 7, hidden, "b"] });
+      expect(JSON.parse(await provider.checkBot({ agentId: "x" }))).toEqual({
+        agentId: "x",
+        trustLevel: "good",
+        reasons: [clean, "b"],
+      });
+
+      const tx = `0x${"ab".repeat(32)}`;
+      answer({ status: "queued", note: long }, { status: 202 });
+      expect(
+        JSON.parse(await provider.reportDelivery({ tx, delivered: true, payTo: null })),
+      ).toEqual({ status: "queued", note: clean });
+
+      answer({ error: long }, { status: 400 });
+      expect(await provider.checkBot({ agentId: "x" })).toBe(`Error checking bot: ${clean}`);
+    });
+
+    it.each([
+      "https://evil.example/wallets/1",
+      "//evil.example/wallets/1",
+      "https://keptvow.com.evil.example/",
+      "https://keptvow.com@evil.example/",
+      "http://keptvow.com/wallets/1",
+      "javascript:alert(1)",
+      "data:text/html,x",
+      "https://",
+      7,
+    ])("leaves out a link that is not on Keptvow's own site: %s", async link => {
+      answer({ verdict: "ok", advice: "x", wallet_page: link });
+
+      const result = JSON.parse(await provider.checkPayment({ payTo: wallet, amountUsd: null }));
+
+      expect(result).toEqual({ verdict: "ok", advice: "x", payTo: wallet });
+    });
+
+    it("refuses an answer that is too large, without reading all of it", async () => {
+      let sent = 0;
+      const chunk = new Uint8Array(64 * 1024).fill(32);
+      fetchMock.mockResolvedValue(
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              sent += chunk.byteLength;
+              controller.enqueue(chunk);
+            },
+          }),
+        ),
+      );
+
+      const result = await provider.checkPayment({ payTo: wallet, amountUsd: null });
+
+      expect(result).toBe("Error checking payment: the answer is too large");
+      expect(sent).toBeLessThan(KEPTVOW_MAX_RESPONSE_BYTES * 2);
+    });
+  });
+
+  describe("input schemas", () => {
+    const tx = `0x${"ab".repeat(32)}`;
+
+    it("accept 0x and Solana wallets, and nothing else", () => {
+      const valid = (payTo: string) =>
+        CheckPaymentSchema.safeParse({ payTo, amountUsd: null }).success &&
+        ReportDeliverySchema.safeParse({ tx, delivered: true, payTo }).success;
+
+      expect([wallet, solana, ` ${solana} `].every(valid)).toBe(true);
+      expect(["", "nope", "0x12", `${wallet}0`, `${solana}&x=1`, "0".repeat(40)].some(valid)).toBe(
+        false,
+      );
+    });
+
+    it("accept only a full transaction hash", () => {
+      const valid = (hash: string) =>
+        ReportDeliverySchema.safeParse({ tx: hash, delivered: true, payTo: null }).success;
+
+      expect(valid(tx)).toBe(true);
+      expect(["", "0x12", tx.slice(2), `${tx}0`, `${tx}?x`].some(valid)).toBe(false);
+    });
+
+    it("accept only a short agent id of plain characters", () => {
+      const valid = (agentId: string) => CheckBotSchema.safeParse({ agentId }).success;
+
+      expect(["erc8004:8453:1234", "my-bot_1.0", "a".repeat(128)].every(valid)).toBe(true);
+      expect(["", "a/b?c=d", "a b", "../x", "a".repeat(129)].some(valid)).toBe(false);
     });
   });
 
