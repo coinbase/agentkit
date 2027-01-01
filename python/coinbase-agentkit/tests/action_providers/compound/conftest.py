@@ -27,6 +27,13 @@ def compound_wallet():
     wallet.network = network
     wallet.get_network.return_value = network
     wallet.send_transaction.return_value = "0xTxHash"
+
+    def read_contract(*args, **kwargs):
+        if len(args) >= 3 and args[2] == "baseToken":
+            return "0xToken"
+        return MagicMock()
+
+    wallet.read_contract.side_effect = read_contract
     fake_receipt = MagicMock()
     fake_receipt.transaction_link = "http://example.com/tx/0xTxHash"
     wallet.wait_for_transaction_receipt.return_value = fake_receipt
