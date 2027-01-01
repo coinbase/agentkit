@@ -6,13 +6,17 @@ one the agent would use, at the same chain state?
 
 The provider only reads. It never signs and never sends a transaction, and it needs no API key.
 
+Recta's answers are handled as untrusted input: every call has a timeout, refuses redirects and caps the answer's size;
+a non-2xx answer is returned as a refusal; each action returns only an allowlist of typed fields, with free text
+sanitized; and the comparison request is built from the agent's own arguments only.
+
 ## Directory Structure
 
 ```
 recta/
 ├── rectaActionProvider.ts         # Main provider with Recta functionality
 ├── rectaActionProvider.test.ts    # Test file for Recta provider
-├── constants.ts                   # API origin, served networks and declarable routes
+├── constants.ts                   # API origin, served networks and assets, declarable routes, limits
 ├── schemas.ts                     # Action schemas
 ├── index.ts                       # Main exports
 └── README.md                      # This file
@@ -23,7 +27,7 @@ recta/
 - `check_route_coverage`: whether Recta covers a corridor from the wallet's network, and which routes it compares.
 - `get_route_saving_odds`: how often Recta's recorded decisions found a saving against each route on that corridor.
 - `compare_bridge_route`: for a planned transfer and the route the agent would use (`baselineProvider`), whether a
-  cheaper route can be proven, its saving (lower bound, USDC) and Recta's fee. Limited to 3 calls a day per address.
+  cheaper route can be proven, its saving (lower bound, USDC) and Recta's fee. Limited to 3 calls a day per IP address.
 
 ## Pricing
 
@@ -35,7 +39,9 @@ the agent signs a request with [`@recta/client`](https://www.npmjs.com/package/@
 ## Network Support
 
 EVM sources: Ethereum, Arbitrum, Base, Optimism, Polygon, Avalanche, BNB Chain, Linea, Unichain, Ink, HyperEVM,
-Monad and Arc. Destinations are listed per corridor by `check_route_coverage`.
+Monad and Arc. EVM destinations: Arbitrum, Arc, Avalanche, Base, BNB Chain, Ethereum, HyperEVM, Ink, Linea, Monad,
+Optimism, Plasma, Polygon, Robinhood Chain and Unichain, for USDC, USDT or USDG; `check_route_coverage` says which
+corridors are covered.
 
 ## Notes
 

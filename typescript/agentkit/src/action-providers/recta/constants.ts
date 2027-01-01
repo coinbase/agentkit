@@ -23,6 +23,32 @@ export const RECTA_NETWORK_BY_CHAIN_ID: Readonly<Record<string, string>> = {
 };
 
 /**
+ * EVM networks a Recta route from one of the source chains above can end on, with the same asset on both sides.
+ */
+export const RECTA_DESTINATION_NETWORKS = [
+  "arbitrum",
+  "arc",
+  "avalanche",
+  "base",
+  "bnb_chain",
+  "ethereum",
+  "hyperevm",
+  "ink",
+  "linea",
+  "monad",
+  "optimism",
+  "plasma",
+  "polygon",
+  "robinhood_chain",
+  "unichain",
+] as const;
+
+/**
+ * Stablecoins Recta compares routes for.
+ */
+export const RECTA_ASSETS = ["USDC", "USDT", "USDG"] as const;
+
+/**
  * Routes an agent can declare as the one it would use without Recta.
  */
 export const RECTA_BASELINE_PROVIDERS = [
@@ -33,3 +59,23 @@ export const RECTA_BASELINE_PROVIDERS = [
   "debridge_dln",
   "lifi",
 ] as const;
+
+/**
+ * How long a read of Recta's coverage or saving odds may take.
+ */
+export const RECTA_READ_TIMEOUT_MS = 10_000;
+
+/**
+ * How long a route comparison may take: Recta reads the chains before it answers.
+ */
+export const RECTA_COMPARE_TIMEOUT_MS = 20_000;
+
+/**
+ * The largest answer read from Recta's API, in bytes. A larger one is refused unread.
+ */
+export const RECTA_MAX_RESPONSE_BYTES = 64 * 1024;
+
+/**
+ * Recta's fee: 5 % of the saving, in basis points.
+ */
+export const RECTA_FEE_BPS = 500n;

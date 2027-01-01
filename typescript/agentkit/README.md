@@ -555,6 +555,23 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Recta</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>check_route_coverage</code></td>
+    <td width="768">Checks whether Recta covers a cross-chain stablecoin transfer from the wallet's network and which routes it compares.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_route_saving_odds</code></td>
+    <td width="768">Shows how often Recta's recorded decisions found a cheaper route on a corridor, by amount range.</td>
+</tr>
+<tr>
+    <td width="200"><code>compare_bridge_route</code></td>
+    <td width="768">Asks Recta whether a cheaper route than the agent's own can be proven for a planned transfer. Read-only: it never signs or sends.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Superfluid</strong></summary>
 <table width="100%">
 <tr>
