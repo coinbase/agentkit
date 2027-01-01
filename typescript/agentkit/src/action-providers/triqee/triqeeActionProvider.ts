@@ -32,7 +32,7 @@ import {
  */
 export interface TriqeeActionProviderConfig {
   /**
-   * Custom HTTPS base URL for the Triqee gateway (defaults to `https://triqee.com`).
+   * Custom HTTPS base URL for the Triqee gateway (defaults to `https://api.triqee.com`).
    */
   gatewayUrl?: string;
 

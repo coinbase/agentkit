@@ -1,7 +1,7 @@
 /**
  * Triqee Action Provider Constants
  */
-export const DEFAULT_GATEWAY_URL = "https://triqee.com";
+export const DEFAULT_GATEWAY_URL = "https://api.triqee.com";
 
 export const REQUEST_TIMEOUT_MS = 10_000;
 export const DEMO_SESSION_TIMEOUT_MS = 5_000;

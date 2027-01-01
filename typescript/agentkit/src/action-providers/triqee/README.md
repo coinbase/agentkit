@@ -1,6 +1,6 @@
 # Triqee Action Provider
 
-This directory contains the Triqee action provider implementation, which provides read-only actions to query Tokyo CEX vs Base DEX lead-lag divergence alpha, simulate FlashFlow arbitrage routes, and fetch live institutional B20 RWA carry venues on Base via `https://triqee.com`.
+This directory contains the Triqee action provider implementation, which provides read-only actions to query Tokyo CEX vs Base DEX lead-lag divergence alpha, simulate FlashFlow arbitrage routes, and fetch live institutional B20 RWA carry venues on Base via `https://api.triqee.com`.
 
 ## Directory Structure
 
@@ -17,7 +17,7 @@ triqee/
 
 ## Configuration
 
-The provider defaults to `https://triqee.com` and supports optional configuration via constructor options or environment variables:
+The provider defaults to `https://api.triqee.com` and supports optional configuration via constructor options or environment variables:
 
 - `gatewayUrl` / `TRIQEE_GATEWAY_URL`: Custom HTTPS base URL for the Triqee gateway (non-HTTPS URLs are rejected).
 - `sessionToken` / `TRIQEE_SESSION_TOKEN`: Optional session token sent in the `X-Session-Token` header.
@@ -26,7 +26,7 @@ The provider defaults to `https://triqee.com` and supports optional configuratio
 import { triqeeActionProvider } from "@coinbase/agentkit";
 
 const provider = triqeeActionProvider({
-  gatewayUrl: "https://triqee.com",
+  gatewayUrl: "https://api.triqee.com",
   sessionToken: process.env.TRIQEE_SESSION_TOKEN,
 });
 ```

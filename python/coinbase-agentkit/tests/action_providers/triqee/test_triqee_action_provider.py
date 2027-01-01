@@ -42,7 +42,7 @@ def test_inherits_action_provider_and_registers_actions():
     provider = triqee_action_provider()
     assert isinstance(provider, ActionProvider)
     assert provider.name == "triqee"
-    assert DEFAULT_GATEWAY_URL == "https://triqee.com"
+    assert DEFAULT_GATEWAY_URL == "https://api.triqee.com"
 
     mock_wallet = MagicMock()
     actions = provider.get_actions(mock_wallet)
@@ -125,7 +125,8 @@ def test_get_leadlag_divergence_success_sanitizes_and_allowlists():
 
     second_call = mock_get.call_args_list[1]
     assert (
-        second_call.args[0] == "https://triqee.com/api/v1/alpha/tokyo-divergence?pair=WETH%2FUSDC"
+        second_call.args[0]
+        == "https://api.triqee.com/api/v1/alpha/tokyo-divergence?pair=WETH%2FUSDC"
     )
     assert second_call.kwargs["allow_redirects"] is False
     assert second_call.kwargs["stream"] is True
@@ -241,7 +242,7 @@ def test_simulate_flashflow_arbitrage_success():
     assert "prompt_injection" not in parsed
     assert (
         mock_get.call_args.args[0]
-        == "https://triqee.com/api/v1/router/quote?corridor=weth_usdc&tranche=2500.0"
+        == "https://api.triqee.com/api/v1/router/quote?corridor=weth_usdc&tranche=2500.0"
     )
     assert mock_get.call_args.kwargs["allow_redirects"] is False
 
@@ -283,7 +284,8 @@ def test_get_b20_institutional_carry_live_and_filtered():
     assert parsed["whitelisted_assets"][0]["positive_carry_bps"] == 90.0
     assert "injected" not in parsed["whitelisted_assets"][0]
     assert (
-        mock_get.call_args.args[0] == "https://triqee.com/api/v1/router/venues?asset_class=TREASURY"
+        mock_get.call_args.args[0]
+        == "https://api.triqee.com/api/v1/router/venues?asset_class=TREASURY"
     )
 
 

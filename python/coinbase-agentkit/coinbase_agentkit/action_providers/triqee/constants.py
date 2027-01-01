@@ -1,6 +1,6 @@
 """Constants for the Triqee action provider."""
 
-DEFAULT_GATEWAY_URL = "https://triqee.com"
+DEFAULT_GATEWAY_URL = "https://api.triqee.com"
 
 REQUEST_TIMEOUT_SECONDS = 10
 DEMO_SESSION_TIMEOUT_SECONDS = 5

@@ -71,8 +71,8 @@ describe("TriqeeActionProvider", () => {
   });
 
   describe("configuration and URL validation", () => {
-    it("should default to https://triqee.com", async () => {
-      expect(DEFAULT_GATEWAY_URL).toBe("https://triqee.com");
+    it("should default to https://api.triqee.com", async () => {
+      expect(DEFAULT_GATEWAY_URL).toBe("https://api.triqee.com");
       const provider = triqeeActionProvider();
       fetchMock.mockResolvedValueOnce(
         createStreamResponse(JSON.stringify({ status: "DELIVERED", data: { spread_bps: 5.2 } })),
@@ -80,7 +80,7 @@ describe("TriqeeActionProvider", () => {
 
       await provider.getLeadLagDivergence({});
       expect(fetchMock).toHaveBeenCalledWith(
-        "https://triqee.com/api/v1/alpha/tokyo-divergence",
+        "https://api.triqee.com/api/v1/alpha/tokyo-divergence",
         expect.objectContaining({
           method: "GET",
           redirect: "error",
@@ -193,7 +193,7 @@ describe("TriqeeActionProvider", () => {
 
       expect(fetchMock).toHaveBeenNthCalledWith(
         2,
-        "https://triqee.com/api/v1/alpha/tokyo-divergence?pair=WETH%2FUSDC",
+        "https://api.triqee.com/api/v1/alpha/tokyo-divergence?pair=WETH%2FUSDC",
         expect.objectContaining({
           redirect: "error",
           headers: expect.objectContaining({
@@ -311,7 +311,7 @@ describe("TriqeeActionProvider", () => {
       expect(parsed.route).toEqual(["Uniswap V3", "Aerodrome"]);
       expect(parsed.prompt_injection).toBeUndefined();
       expect(fetchMock).toHaveBeenCalledWith(
-        "https://triqee.com/api/v1/router/quote?corridor=weth_usdc&tranche=2500",
+        "https://api.triqee.com/api/v1/router/quote?corridor=weth_usdc&tranche=2500",
         expect.objectContaining({ redirect: "error" }),
       );
     });
