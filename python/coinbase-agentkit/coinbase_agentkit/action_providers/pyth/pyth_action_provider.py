@@ -1,6 +1,7 @@
 """Pyth action provider."""
 
 import json
+import os
 from typing import Any
 
 import requests
@@ -15,8 +16,16 @@ from .schemas import FetchPriceFeedSchema, FetchPriceSchema
 class PythActionProvider(ActionProvider[WalletProvider]):
     """Provides actions for interacting with Pyth price feeds."""
 
-    def __init__(self):
+    def __init__(self, api_key: str | None = None):
+        """Initialize the Pyth action provider.
+
+        Args:
+            api_key: Pyth API key, needed to fetch prices. Defaults to the PYTH_API_KEY
+                environment variable.
+
+        """
         super().__init__("pyth", [])
+        self._api_key = api_key or os.getenv("PYTH_API_KEY")
 
     @create_action(
         name="fetch_price_feed",
@@ -58,7 +67,7 @@ class PythActionProvider(ActionProvider[WalletProvider]):
                 return json.dumps(
                     {
                         "success": False,
-                        "error": f"HTTP error! status: {response.status}",
+                        "error": f"HTTP error! status: {response.status_code}",
                     }
                 )
 
@@ -162,13 +171,22 @@ Important notes:
             validated_args = FetchPriceSchema(**args)
             price_feed_id = validated_args.price_feed_id
             url = f"https://hermes.pyth.network/v2/updates/price/latest?ids[]={price_feed_id}"
-            response = requests.get(url)
+            headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
+            response = requests.get(url, headers=headers)
+
+            if response.status_code in (401, 403):
+                return json.dumps(
+                    {
+                        "success": False,
+                        "error": f"Pyth rejected the request (HTTP {response.status_code}). Fetching prices requires a valid Pyth API key. Set PYTH_API_KEY or pass api_key to pyth_action_provider.",
+                    }
+                )
 
             if not response.ok:
                 return json.dumps(
                     {
                         "success": False,
-                        "error": f"HTTP error! status: {response.status}",
+                        "error": f"HTTP error! status: {response.status_code}",
                     }
                 )
 
@@ -219,11 +237,15 @@ Important notes:
         return True
 
 
-def pyth_action_provider() -> PythActionProvider:
+def pyth_action_provider(api_key: str | None = None) -> PythActionProvider:
     """Create a new Pyth action provider.
+
+    Args:
+        api_key: Pyth API key, needed to fetch prices. Defaults to the PYTH_API_KEY
+            environment variable.
 
     Returns:
         PythActionProvider: A new Pyth action provider instance.
 
     """
-    return PythActionProvider()
+    return PythActionProvider(api_key)

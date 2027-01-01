@@ -303,6 +303,41 @@ describe("PythActionProvider", () => {
       expect(parsed.error).toContain("No price data found for some-price-feed-id");
     });
 
+    it("should send the configured API key", async () => {
+      fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ parsed: [] }) });
+
+      await pythActionProvider({ apiKey: "test-key" }).fetchPrice({ priceFeedID: "some-id" });
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://hermes.pyth.network/v2/updates/price/latest?ids[]=some-id",
+        { headers: { Authorization: "Bearer test-key" } },
+      );
+    });
+
+    it("should read the API key from PYTH_API_KEY", async () => {
+      const previous = process.env.PYTH_API_KEY;
+      process.env.PYTH_API_KEY = "env-key";
+      try {
+        fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ parsed: [] }) });
+
+        await pythActionProvider().fetchPrice({ priceFeedID: "some-id" });
+        expect(fetchMock.mock.calls[0][1]).toEqual({
+          headers: { Authorization: "Bearer env-key" },
+        });
+      } finally {
+        if (previous === undefined) delete process.env.PYTH_API_KEY;
+        else process.env.PYTH_API_KEY = previous;
+      }
+    });
+
+    it.each([401, 403])("should explain that a valid API key is needed on %s", async status => {
+      fetchMock.mockResolvedValueOnce({ ok: false, status });
+
+      const result = await provider.fetchPrice({ priceFeedID: "some-price-feed-id" });
+      const parsed = JSON.parse(result);
+      expect(parsed.success).toBe(false);
+      expect(parsed.error).toContain("PYTH_API_KEY");
+    });
+
     it("should return error if response is not ok", async () => {
       fetchMock.mockResolvedValueOnce({
         ok: false,
