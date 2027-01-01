@@ -50,6 +50,12 @@ from .utils import (
     validate_payment_limit,
 )
 
+_EVM_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+
+class _PaymentAuthorizationMismatchError(Exception):
+    """Raised when a signed x402 payment authorization does not match the selected option."""
+
 
 class x402ActionProvider(ActionProvider[WalletProvider]):  # noqa: N801
     """Provides actions for interacting with x402.
@@ -242,6 +248,7 @@ If you receive a 402 Payment Required response, use retry_http_request_with_x402
                 headers=args.get("headers"),
                 json=args.get("body") if can_have_body else None,
                 timeout=30,
+                allow_redirects=False,
             )
 
             # Retry with other http method for 404 status code
@@ -254,6 +261,7 @@ If you receive a 402 Payment Required response, use retry_http_request_with_x402
                     headers=args.get("headers"),
                     json=args.get("body") if can_have_body else None,
                     timeout=30,
+                    allow_redirects=False,
                 )
 
             if response.status_code != 402:
@@ -497,20 +505,31 @@ DO NOT use this action directly without first trying make_http_request!""",
                 req_matches = self._matches_selected_payment_option(
                     version, req, selected_payment_option
                 )
+                signed_pay_to_matches = (
+                    signed_pay_to.lower() == req.pay_to.lower()
+                    if isinstance(signed_pay_to, str)
+                    and isinstance(req.pay_to, str)
+                    and _EVM_ADDRESS_RE.match(signed_pay_to)
+                    and _EVM_ADDRESS_RE.match(req.pay_to)
+                    else signed_pay_to == req.pay_to
+                )
                 auth_matches = (
                     signed_amount is not None
                     and req_amount is not None
                     and re.fullmatch(r"[0-9]+", signed_amount) is not None
                     and re.fullmatch(r"[0-9]+", req_amount) is not None
                     and int(signed_amount) == int(req_amount)
-                    and signed_pay_to == req.pay_to
+                    and signed_pay_to_matches
                 )
+                matches_selection = req_matches and auth_matches
                 created_payment = {
                     "network": req.network,
                     "asset": req.asset,
                     "amount": signed_amount or "",
-                    "matches_selection": req_matches and auth_matches,
+                    "matches_selection": matches_selection,
                 }
+                if not matches_selection:
+                    raise _PaymentAuthorizationMismatchError("Payment authorization mismatch")
 
             client.on_after_payment_creation(record_created_payment)
 
@@ -533,6 +552,7 @@ DO NOT use this action directly without first trying make_http_request!""",
                 headers=headers,
                 json=body if can_have_body and body else None,
                 allow_redirects=False,
+                timeout=30,
             )
 
             data = self._parse_response_data(response)
@@ -598,6 +618,19 @@ DO NOT use this action directly without first trying make_http_request!""",
                         ),
                         "paymentProof": payment_proof,
                     },
+                },
+                indent=2,
+            )
+
+        except _PaymentAuthorizationMismatchError:
+            return json.dumps(
+                {
+                    "error": True,
+                    "message": "Payment authorization mismatch",
+                    "details": (
+                        "The created payment authorization did not match the selected payment option, "
+                        "so the paid retry was not sent."
+                    ),
                 },
                 indent=2,
             )
@@ -700,6 +733,7 @@ Unless specifically instructed otherwise, prefer the two-step approach with make
                 headers=headers,
                 json=body if can_have_body and body else None,
                 allow_redirects=False,
+                timeout=30,
             )
 
             data = self._parse_response_data(response)
