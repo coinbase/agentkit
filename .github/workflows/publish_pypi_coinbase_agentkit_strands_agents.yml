@@ -4,7 +4,14 @@ on:
   workflow_dispatch:
 
 jobs:
+  readiness:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release_readiness.yml
+
   deploy-pypi-coinbase-agentkit-strands-agents:
+    needs: readiness
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -23,7 +30,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Set up Python 3.10
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.10"
 

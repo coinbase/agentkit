@@ -10,7 +10,14 @@ on:
         default: "agentkit"
 
 jobs:
+  readiness:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release_readiness.yml
+
   deploy-npm-package:
+    needs: readiness
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: npm
     permissions:

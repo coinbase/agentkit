@@ -1,0 +1,86 @@
+name: Release readiness
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release_readiness.yml
+      - .github/workflows/*publish*.yml
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: python/coinbase-agentkit
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          version: '0.10.11'
+          enable-cache: false
+      - name: Test the locked project
+        run: |
+          uv python install 3.10.19
+          uv sync --locked --python 3.10.19 --all-extras --dev
+          .venv/bin/python -m pytest -m 'not (e2e or integration)'
+      - name: Build and exercise the wheel outside the source tree
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/wheels"
+          uv pip install --python .venv/bin/python --no-deps --reinstall "$RUNNER_TEMP"/wheels/*.whl
+          python_bin="$PWD/.venv/bin/python"
+          cd "$RUNNER_TEMP"
+          "$python_bin" -I - <<'PY'
+          from coinbase_agentkit import erc20_action_provider
+          from coinbase_agentkit.network import Network
+          provider = erc20_action_provider()
+          assert provider.supports_network(Network(protocol_family="evm"))
+          assert not provider.supports_network(Network(protocol_family="svm"))
+          PY
+          sha256sum wheels/*.whl >> "$GITHUB_STEP_SUMMARY"
+
+  typescript:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: typescript
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
+        with:
+          version: 10.7.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20.19.5'
+      - name: Test the locked workspace
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run test
+      - name: Build and exercise the tarball with the locked dependencies
+        working-directory: typescript/agentkit
+        run: |
+          pnpm run build
+          smoke="$RUNNER_TEMP/smoke"
+          mkdir -p "$smoke/node_modules/@coinbase/agentkit"
+          npm pack --ignore-scripts --pack-destination "$smoke"
+          tar -xf "$smoke"/*.tgz -C "$smoke/node_modules/@coinbase/agentkit" --strip-components=1
+          ln -s "$PWD/node_modules" "$smoke/node_modules/@coinbase/agentkit/node_modules"
+          cd "$smoke"
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const { erc20ActionProvider } = require('@coinbase/agentkit');
+          const provider = erc20ActionProvider();
+          assert.equal(provider.supportsNetwork({ protocolFamily: 'evm' }), true);
+          assert.equal(provider.supportsNetwork({ protocolFamily: 'svm' }), false);
+          JS
+          sha256sum ./*.tgz >> "$GITHUB_STEP_SUMMARY"
