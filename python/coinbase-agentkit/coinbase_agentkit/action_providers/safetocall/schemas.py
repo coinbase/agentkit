@@ -13,10 +13,12 @@ from .constants import DEFAULT_MAX_PAYMENT_USDC, DEFAULT_TIMEOUT_SECONDS, MAX_DA
 class SafeToCallConfig:
     """Configuration options for SafeToCallActionProvider."""
 
-    # API base URL. Default: SAFETOCALL_API_URL env var, then https://safetocall.xyz
+    # API base URL. Default: SAFETOCALL_API_URL env var, then https://safetocall.xyz.
+    # Must start with https:// (no credentials, query or fragment); ValueError otherwise.
     api_base_url: str | None = None
 
     # Pay each check from the agent wallet over x402 (USDC), capped by max_payment_usdc.
+    # Only USDC on Base to SafeToCall's receiving address is ever signed, whatever the 402 says.
     # Default False: without payment the action returns the HTTP 402 payment requirements.
     pay_with_wallet: bool = False
 
@@ -31,6 +33,7 @@ class SafeToCallConfig:
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
 
     # Optional requests-compatible session (e.g. an x402-paying session built by the caller).
+    # It is called with allow_redirects=False and stream=True; responses are size-limited.
     session: Any | None = None
 
     # Optional clock override for tests: returns the UTC day as YYYY-MM-DD.

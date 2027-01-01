@@ -1,10 +1,32 @@
+import { ANSWER_FIELDS, NOT_CHECKED_FIELD, REASON_FIELD } from "./answerFields";
 import {
   SAFETOCALL_FREE_TIER_MESSAGE_PREFIX,
   SAFETOCALL_MAX_EVIDENCE,
+  SAFETOCALL_MAX_PAYMENT_OPTIONS,
+  SAFETOCALL_MAX_TEXT_LENGTH,
   SAFETOCALL_VERDICT_MEANING,
   SAFETOCALL_VERDICTS,
 } from "./constants";
-import { SafeToCallAnswer, SafeToCallPaymentRequired, SafeToCallVerdict } from "./types";
+import {
+  address,
+  cleanText,
+  FieldReader,
+  hasOwn,
+  identifier,
+  isRecord,
+  list,
+  matching,
+  newOmittedCounts,
+  object,
+  OmittedCounts,
+  readList,
+} from "./sanitize";
+import { SafeToCallPaymentRequired, SafeToCallRequest, SafeToCallVerdict } from "./types";
+
+// https only, a host name with a top-level domain, no credentials, no whitespace, quotes, brackets or
+// non-ASCII characters, at most 300 characters.
+const EVIDENCE_URL_REGEX =
+  /^(?=.{1,300}$)https:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?::\d{1,5})?(?:[/?#][A-Za-z0-9._~:/?#@!$&*+,;=%-]*)?$/;
 
 /**
  * Checks a verdict returned by the API against `no_flags_found | caution | stop` (exact match).
@@ -28,24 +50,67 @@ export function normalizeVerdict(raw: unknown): {
 }
 
 /**
- * Returns why an answer is malformed, or null. `not_checked` is mandatory and never empty; a token
- * answer is no_flags_found only when `token.checks_passed` is true.
+ * Checks whether an answer names another address or chain than the one that was asked about. Looks at
+ * the answer itself, its `query` block and its signed message, as far as they are present.
  *
  * @param answer - The API answer
+ * @param request - The request
+ * @returns True when an address or chain id is present and differs
+ */
+function isForOtherTarget(answer: Record<string, unknown>, request: SafeToCallRequest): boolean {
+  const places: unknown[] = [answer, answer.query];
+  if (isRecord(answer.signature) && typeof answer.signature.message === "string") {
+    places.push(parseBody(answer.signature.message));
+  }
+  return places.filter(isRecord).some(({ address, chain_id: chainId }) => {
+    const otherAddress =
+      (address ?? null) !== null &&
+      !(typeof address === "string" && address.toLowerCase() === request.address.toLowerCase());
+    return otherAddress || ((chainId ?? null) !== null && chainId !== request.chainId);
+  });
+}
+
+/**
+ * Returns why an answer cannot be used as a verdict, or null. `reason` and `not_checked` are
+ * mandatory and need readable text; the sections a verdict rests on need the right type; a token
+ * answer is no_flags_found only when `token.checks_passed` is true, and an unfinished check
+ * (`complete` present and not true) is never no_flags_found.
+ *
+ * @param answer - The API answer
+ * @param request - The request, to check that the answer is about the same address and chain
  * @returns The reason the answer is malformed, or null
  */
-export function malformedReason(answer: SafeToCallAnswer): string | null {
-  if (!Array.isArray(answer.not_checked) || answer.not_checked.length === 0) {
+export function malformedReason(answer: unknown, request?: SafeToCallRequest): string | null {
+  if (!isRecord(answer)) {
+    return "answer is not a JSON object";
+  }
+  if (request && isForOtherTarget(answer, request)) {
+    return "answer is for a different address or chain than requested";
+  }
+  const scratch = newOmittedCounts();
+  if (readList(answer.not_checked, NOT_CHECKED_FIELD, scratch).items.length === 0) {
     return "not_checked missing or empty";
   }
-  const token = answer.token;
-  if (
-    answer.verdict === "no_flags_found" &&
-    token &&
-    typeof token === "object" &&
-    token.checks_passed !== true
-  ) {
-    return "verdict no_flags_found on a token answer without token.checks_passed true";
+  if (REASON_FIELD(answer.reason, scratch) === null) {
+    return "reason missing or empty";
+  }
+  for (const key of ["unknowns", "verdict_signals"]) {
+    if ((answer[key] ?? null) !== null && !Array.isArray(answer[key])) {
+      return `${key} is not a list`;
+    }
+  }
+  for (const key of ["flags", "pending_changes", "token"]) {
+    if ((answer[key] ?? null) !== null && !isRecord(answer[key])) {
+      return `${key} is not an object`;
+    }
+  }
+  if (answer.verdict === "no_flags_found") {
+    if (isRecord(answer.token) && answer.token.checks_passed !== true) {
+      return "verdict no_flags_found on a token answer without token.checks_passed true";
+    }
+    if (hasOwn(answer, "complete") && answer.complete !== true) {
+      return "verdict no_flags_found on an unfinished check (complete is not true)";
+    }
   }
   return null;
 }
@@ -104,7 +169,10 @@ export function parsePaymentRequired(
 ): SafeToCallPaymentRequired | null {
   if (headerValue) {
     try {
-      return JSON.parse(Buffer.from(headerValue, "base64").toString("utf8"));
+      const decoded = JSON.parse(Buffer.from(headerValue, "base64").toString("utf8"));
+      if (isRecord(decoded)) {
+        return decoded;
+      }
     } catch {
       // fall through to the body
     }
@@ -120,89 +188,168 @@ export function parsePaymentRequired(
   return null;
 }
 
+const PAYMENT_OPTION_FIELD = list(
+  object({
+    scheme: identifier,
+    network: identifier,
+    asset: address,
+    amount: matching(/^\d{1,78}$/),
+    payTo: address,
+  }),
+  SAFETOCALL_MAX_PAYMENT_OPTIONS,
+);
+
 /**
- * Keeps only the fields of each payment option that are useful to read.
+ * Keeps only the fields of each payment option that are useful to read, each in its expected format
+ * (null otherwise).
  *
  * @param required - The parsed payment requirements
- * @returns A compact list of payment options
+ * @returns A bounded list of payment options and the number left out
  */
-export function summarizePaymentOptions(
-  required: SafeToCallPaymentRequired | null,
-): Array<Record<string, unknown>> {
+export function summarizePaymentOptions(required: SafeToCallPaymentRequired | null): {
+  options: Array<Record<string, unknown>>;
+  left: number;
+} {
   if (!required?.accepts || !Array.isArray(required.accepts)) {
-    return [];
+    return { options: [], left: 0 };
   }
-  return required.accepts.map(option => ({
-    scheme: option.scheme,
-    network: option.network,
-    asset: option.asset,
-    amount: option.amount ?? option.maxAmountRequired,
-    payTo: option.payTo,
-  }));
+  const options = required.accepts.map(option =>
+    isRecord(option)
+      ? {
+          scheme: option.scheme ?? null,
+          network: option.network ?? null,
+          asset: option.asset ?? null,
+          amount: option.amount ?? option.maxAmountRequired ?? null,
+          payTo: option.payTo ?? null,
+        }
+      : option,
+  );
+  const { items, left } = readList(options, PAYMENT_OPTION_FIELD, newOmittedCounts());
+  return { options: items as Array<Record<string, unknown>>, left };
 }
 
 /**
- * Parses a response body as JSON, falling back to the raw text.
+ * Parses a text as JSON, falling back to the text itself.
  *
- * @param text - Response body
+ * @param value - The text
  * @returns Parsed JSON or the original text
  */
-export function parseBody(text: string): unknown {
+export function parseBody(value: string): unknown {
   try {
-    return JSON.parse(text);
+    return JSON.parse(value);
   } catch {
-    return text;
+    return value;
   }
 }
 
 /**
- * Normalizes evidence links to `{label, what, url}` (`label === what`): `label` is read first,
- * then `what`. Entries that are not objects are dropped.
+ * Keeps the readable part of an error body: the cleaned and bounded `error`, `message` and `detail`
+ * texts of a JSON object (other fields are counted in `fields_omitted`), or a cleaned and bounded
+ * text.
+ *
+ * @param bodyText - The response body
+ * @returns The details, or null when there is nothing readable
+ */
+export function errorDetails(bodyText: string): Record<string, unknown> | string | null {
+  const body = parseBody(bodyText);
+  if (!isRecord(body)) {
+    return cleanText(bodyText, SAFETOCALL_MAX_TEXT_LENGTH);
+  }
+  const details: Record<string, unknown> = {};
+  for (const key of ["error", "message", "detail"]) {
+    const value = body[key];
+    const cleaned = typeof value === "string" ? cleanText(value, SAFETOCALL_MAX_TEXT_LENGTH) : null;
+    if (cleaned !== null) {
+      details[key] = cleaned;
+    }
+  }
+  const left = Object.keys(body).length - Object.keys(details).length;
+  return left > 0 ? { ...details, fields_omitted: left } : details;
+}
+
+/**
+ * Normalizes evidence links to `{label, what, url}` (`label === what`): `label` is read first, then
+ * `what`. Labels are cleaned; a link that is not a well-formed https URL becomes null. Entries that
+ * are not objects, and entries over the maximum, are left out and counted.
  *
  * @param raw - The evidence value from the API answer
- * @returns The evidence links
+ * @param omitted - Counts to update
+ * @returns The evidence links, the number of entries left out and the number of links removed
  */
-export function normalizeEvidence(raw: unknown): { label: string; what: string; url: string }[] {
-  if (!Array.isArray(raw)) {
-    return [];
+export function normalizeEvidence(
+  raw: unknown,
+  omitted: OmittedCounts = newOmittedCounts(),
+): {
+  evidence: { label: string | null; what: string | null; url: string | null }[];
+  truncated: number;
+  linksRemoved: number;
+} {
+  if ((raw ?? null) === null) {
+    return { evidence: [], truncated: 0, linksRemoved: 0 };
   }
-  return raw
-    .filter(
-      (e): e is Record<string, unknown> => typeof e === "object" && e !== null && !Array.isArray(e),
-    )
-    .map(e => {
-      const label =
-        typeof e.label === "string" ? e.label : typeof e.what === "string" ? e.what : "";
-      return { label, what: label, url: typeof e.url === "string" ? e.url : "" };
-    });
+  let linksRemoved = 0;
+  const readEntry: FieldReader = (item, counts) => {
+    if (!isRecord(item)) {
+      counts.invalid_values += 1;
+      return null;
+    }
+    counts.fields += Object.keys(item).filter(
+      key => !["label", "what", "url"].includes(key),
+    ).length;
+    const rawLabel = typeof item.label === "string" ? item.label : item.what;
+    const label = typeof rawLabel === "string" ? cleanText(rawLabel, 100, counts) : null;
+    const url = typeof item.url === "string" && EVIDENCE_URL_REGEX.test(item.url) ? item.url : null;
+    linksRemoved += url === null ? 1 : 0;
+    return { label, what: label, url };
+  };
+  const { items, left } = readList(raw, list(readEntry, SAFETOCALL_MAX_EVIDENCE), omitted);
+  return {
+    evidence: items as { label: string | null; what: string | null; url: string | null }[],
+    truncated: left,
+    linksRemoved,
+  };
 }
 
 /**
- * Formats a SafeToCall answer for the agent: verdict, its meaning, the request, the not_checked list
- * and a bounded evidence list, followed by the rest of the answer unchanged (checked_at_block,
- * verdict_signals, unknowns, token, pending_changes, billing, signature, ...). Fails closed: the
- * verdict is null when the server value is not recognized or the answer is malformed.
+ * Describes a server verdict that is not used. It never repeats a value that only looks like a real
+ * verdict once invisible characters are removed.
+ *
+ * @param raw - The verdict as the server sent it
+ * @returns A short, cleaned text
+ */
+function describeUnusedVerdict(raw: string): string {
+  const cleaned = cleanText(raw, 40);
+  if (
+    cleaned === null ||
+    (cleaned !== raw && (SAFETOCALL_VERDICTS as readonly string[]).includes(cleaned))
+  ) {
+    return "(unreadable: unexpected characters)";
+  }
+  return cleaned;
+}
+
+/**
+ * Formats a SafeToCall answer for the agent. Only the fields listed in answerFields.ts are shown,
+ * each checked by type or format; texts are cleaned and bounded. What is left out is always visible:
+ * `<list>_omitted` next to a shortened list and the counts in `omitted`. Fails closed: the verdict is
+ * null when the server value is not recognized (exact match, before any cleaning) or the answer is
+ * malformed; the server value is then kept as `verdict_as_returned`.
  *
  * @param answer - The API answer
  * @param request - The request that produced it
- * @param request.chainId - EVM chain id
- * @param request.address - Contract address
- * @param request.days - Look-back window, if given
  * @returns The formatted answer object
  */
-export function formatAnswer(
-  answer: SafeToCallAnswer,
-  request: { chainId: number; address: string; days?: number },
-): Record<string, unknown> {
-  const normalized = normalizeVerdict(answer.verdict);
-  const malformed = normalized.verdict === null ? null : malformedReason(answer);
+export function formatAnswer(answer: unknown, request: SafeToCallRequest): Record<string, unknown> {
+  const {
+    verdict: rawVerdict,
+    complete,
+    evidence: rawEvidence,
+    ...rest
+  } = isRecord(answer) ? answer : ({} as Record<string, unknown>);
+  const normalized = normalizeVerdict(rawVerdict);
+  const malformed = malformedReason(answer, request);
   const verdict = malformed ? null : normalized.verdict;
-  const evidence = normalizeEvidence(answer.evidence);
-  const rest: Record<string, unknown> = { ...answer };
-  delete rest.verdict;
-  delete rest.reason;
-  delete rest.evidence;
-  delete rest.not_checked;
+  const unused = verdict === null ? (normalized.asReturned ?? normalized.verdict) : null;
 
   let verdictMeaning: string;
   if (verdict) {
@@ -212,19 +359,35 @@ export function formatAnswer(
   } else {
     verdictMeaning = "verdict missing or not recognized; treated as no verdict";
   }
+  if (complete !== undefined && complete !== true) {
+    verdictMeaning += " The check was not finished (complete is not true): check again.";
+  }
+
+  const omitted = newOmittedCounts();
+  const { evidence, truncated, linksRemoved } = normalizeEvidence(rawEvidence, omitted);
+  const {
+    reason = null,
+    not_checked: notChecked = [],
+    not_checked_omitted: notCheckedOmitted,
+    ...facts
+  } = object(ANSWER_FIELDS)(rest, omitted) as Record<string, unknown>;
 
   return {
     verdict,
-    ...(normalized.asReturned !== undefined ? { verdict_as_returned: normalized.asReturned } : {}),
+    ...(unused !== null ? { verdict_as_returned: describeUnusedVerdict(unused) } : {}),
     ...(malformed ? { malformed } : {}),
     verdict_meaning: verdictMeaning,
-    reason: answer.reason ?? null,
-    request: { chain_id: request.chainId, address: request.address, days: request.days ?? null },
-    not_checked: Array.isArray(answer.not_checked) ? answer.not_checked : [],
-    evidence: evidence.slice(0, SAFETOCALL_MAX_EVIDENCE),
-    ...(evidence.length > SAFETOCALL_MAX_EVIDENCE
-      ? { evidence_truncated: evidence.length - SAFETOCALL_MAX_EVIDENCE }
+    ...(complete !== undefined
+      ? { complete: typeof complete === "boolean" ? complete : null }
       : {}),
-    ...rest,
+    reason,
+    request: { chain_id: request.chainId, address: request.address, days: request.days ?? null },
+    not_checked: notChecked ?? [],
+    ...(notCheckedOmitted !== undefined ? { not_checked_omitted: notCheckedOmitted } : {}),
+    evidence,
+    ...(truncated > 0 ? { evidence_truncated: truncated } : {}),
+    ...(linksRemoved > 0 ? { evidence_links_removed: linksRemoved } : {}),
+    ...facts,
+    omitted,
   };
 }

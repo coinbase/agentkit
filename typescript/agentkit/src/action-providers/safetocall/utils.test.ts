@@ -1,5 +1,6 @@
 import {
   buildCheckUrl,
+  errorDetails,
   formatAnswer,
   freeTierMessage,
   malformedReason,
@@ -65,16 +66,18 @@ describe("SafeToCall utils", () => {
     });
 
     it("summarizes options", () => {
-      expect(summarizePaymentOptions(required)).toEqual([
-        {
-          scheme: undefined,
-          network: "eip155:8453",
-          asset: undefined,
-          amount: "20000",
-          payTo: undefined,
-        },
-      ]);
-      expect(summarizePaymentOptions(null)).toEqual([]);
+      expect(summarizePaymentOptions(required)).toEqual({
+        options: [
+          { scheme: null, network: "eip155:8453", asset: null, amount: "20000", payTo: null },
+        ],
+        left: 0,
+      });
+      expect(summarizePaymentOptions(null)).toEqual({ options: [], left: 0 });
+    });
+
+    it("ignores a header that holds no object", () => {
+      const header = Buffer.from('"text"').toString("base64");
+      expect(parsePaymentRequired(header, JSON.stringify(required))).toEqual(required);
     });
   });
 
@@ -83,31 +86,43 @@ describe("SafeToCall utils", () => {
     expect(parseBody("plain")).toBe("plain");
   });
 
+  it("keeps the readable part of error bodies", () => {
+    expect(errorDetails('{"error":"bad chain"}')).toEqual({ error: "bad chain" });
+    expect(errorDetails('{"detail":[1],"x":2}')).toEqual({ fields_omitted: 2 });
+    expect(errorDetails("plain")).toBe("plain");
+    expect(errorDetails("")).toBeNull();
+  });
+
   it("formats an answer without evidence or verdict", () => {
-    const out = formatAnswer({ reason: "x" }, { chainId: 1, address: "0xabc" });
+    const out = formatAnswer({ reason: "x", not_checked: ["y"] }, { chainId: 1, address: "0xabc" });
     expect(out.verdict).toBeNull();
     expect(out.verdict_meaning).toBe("verdict missing or not recognized; treated as no verdict");
     expect(out.evidence).toEqual([]);
-    expect(out.not_checked).toEqual([]);
+    expect(out.not_checked).toEqual(["y"]);
     expect(out.request).toEqual({ chain_id: 1, address: "0xabc", days: null });
   });
 
   it("normalizes evidence to {label, what, url}, reading label first, then what", () => {
+    const url = "https://etherscan.io/tx/0x1";
     expect(
       normalizeEvidence([
-        { label: "address", what: "address", url: "u1" },
+        { label: "address", what: "address", url },
         { what: "proxy implementation", url: "u2" },
         "not an object",
       ]),
-    ).toEqual([
-      { label: "address", what: "address", url: "u1" },
-      { label: "proxy implementation", what: "proxy implementation", url: "u2" },
-    ]);
-    expect(normalizeEvidence(undefined)).toEqual([]);
+    ).toEqual({
+      evidence: [
+        { label: "address", what: "address", url },
+        { label: "proxy implementation", what: "proxy implementation", url: null },
+      ],
+      truncated: 1,
+      linksRemoved: 1,
+    });
+    expect(normalizeEvidence(undefined).evidence).toEqual([]);
   });
 
   describe("malformedReason", () => {
-    const base = { verdict: "no_flags_found", not_checked: ["logic bugs"] };
+    const base = { verdict: "no_flags_found", reason: "r", not_checked: ["logic bugs"] };
 
     it("accepts a well-formed answer", () => {
       expect(malformedReason(base)).toBeNull();
@@ -121,6 +136,10 @@ describe("SafeToCall utils", () => {
       expect(malformedReason({ ...base, not_checked: [] })).toBe("not_checked missing or empty");
     });
 
+    it("requires a reason", () => {
+      expect(malformedReason({ ...base, reason: undefined })).toBe("reason missing or empty");
+    });
+
     it("requires token.checks_passed for a token no_flags_found", () => {
       const token = { checks_passed: false, checks_not_passed: ["simulation did not run"] };
       expect(malformedReason({ ...base, token })).toContain("token.checks_passed");
@@ -129,5 +148,32 @@ describe("SafeToCall utils", () => {
       expect(out.verdict).toBeNull();
       expect(out.malformed).toContain("token.checks_passed");
     });
+  });
+
+  it("keeps the age of the data and the kind of caution visible", () => {
+    const shown = formatAnswer(
+      {
+        verdict: "caution",
+        reason: "r",
+        not_checked: ["x"],
+        caution_kind: "unexpected_\u200bchange",
+        method_version: "2026.12.23.1",
+        cache: {
+          hit: true,
+          age_seconds: 2501.3,
+          chain_data_as_of: "2026-12-20T16:00:33Z",
+          x: 1,
+        },
+      },
+      { chainId: 8453, address: `0x${"11".repeat(20)}` },
+    );
+    expect(shown.caution_kind).toBe("unexpected_change");
+    expect(shown.method_version).toBe("2026.12.23.1");
+    expect(shown.cache).toEqual({
+      hit: true,
+      age_seconds: 2501.3,
+      chain_data_as_of: "2026-12-20T16:00:33Z",
+    });
+    expect((shown.omitted as { fields: number }).fields).toBe(1);
   });
 });

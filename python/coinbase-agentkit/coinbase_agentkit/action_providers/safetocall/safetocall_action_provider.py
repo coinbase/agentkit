@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from typing import Any
 
 import requests
 from web3 import Web3
 from x402 import x402ClientSync
-from x402.http.clients.requests import x402_requests
+from x402.http import x402HTTPClientSync
 from x402.mechanisms.evm import EthAccountSigner
 from x402.mechanisms.evm.exact.register import register_exact_evm_client
 
@@ -19,10 +20,19 @@ from ...wallet_providers.evm_wallet_provider import EvmWalletProvider
 from ..action_decorator import create_action
 from ..action_provider import ActionProvider
 from ..x402.utils import get_x402_networks
-from .constants import DEFAULT_API_URL, FREE_TIER_HEADER
+from .constants import DEFAULT_API_URL, FREE_TIER_HEADER, MAX_ERROR_LENGTH, MAX_TEXT_LENGTH
+from .sanitize import clean_text
 from .schemas import CheckContractBeforeSendSchema, SafeToCallConfig
+from .transport import (
+    build_paying_session,
+    guarded_get,
+    is_pinned_payment_option,
+    require_payable_option,
+    validate_api_base_url,
+)
 from .utils import (
     build_check_url,
+    error_details,
     format_answer,
     free_tier_message,
     parse_body,
@@ -55,11 +65,14 @@ class SafeToCallActionProvider(ActionProvider[EvmWalletProvider]):
         Args:
             config: Optional configuration (API base URL, payment and free-tier options)
 
+        Raises:
+            ValueError: If the API base URL is not a plain https:// URL
+
         """
         super().__init__("safetocall", [])
         config = config or SafeToCallConfig()
         self._config = config
-        self._api_base_url = (
+        self._api_base_url = validate_api_base_url(
             config.api_base_url or os.getenv("SAFETOCALL_API_URL") or DEFAULT_API_URL
         )
         self._free_tier_cache: tuple[str, str] | None = None
@@ -110,13 +123,8 @@ class SafeToCallActionProvider(ActionProvider[EvmWalletProvider]):
                     free_tier_error = str(e)
 
             session = self._build_session(wallet_provider)
-            response = session.get(
-                url,
-                headers=headers,
-                timeout=self._config.timeout_seconds,
-                allow_redirects=False,
-            )
-            body_text = response.text
+            response = guarded_get(session, url, headers, self._config.timeout_seconds)
+            body_text = response.content.decode("utf-8-sig", errors="replace")
 
             if response.status_code == 402:
                 required = parse_payment_required(
@@ -124,16 +132,29 @@ class SafeToCallActionProvider(ActionProvider[EvmWalletProvider]):
                     or response.headers.get("x-payment-required"),
                     body_text,
                 )
+                options, left = summarize_payment_options(required)
                 return json.dumps(
                     {
                         "error": True,
                         "status": 402,
                         "message": "Payment required",
-                        "details": "SafeToCall answered HTTP 402: this check is paid per call over x402. No verdict was returned and nothing was charged.",
-                        "paymentOptions": summarize_payment_options(required),
-                        "freeTier": response.headers.get("x-safetocall-free-tier"),
-                        "freeTierRejected": response.headers.get("x-safetocall-free-rejected")
-                        or free_tier_error,
+                        "details": "SafeToCall answered HTTP 402: this check is paid per call over x402. No verdict was returned."
+                        + (
+                            " If a payment was signed for this request, check the wallet before trying again."
+                            if self._config.pay_with_wallet or self._config.session is not None
+                            else " Nothing was charged."
+                        ),
+                        "paymentOptions": options,
+                        **({"paymentOptionsOmitted": left} if left else {}),
+                        "freeTier": clean_text(
+                            response.headers.get("x-safetocall-free-tier") or "", MAX_TEXT_LENGTH
+                        ),
+                        "freeTierRejected": clean_text(
+                            response.headers.get("x-safetocall-free-rejected")
+                            or free_tier_error
+                            or "",
+                            MAX_TEXT_LENGTH,
+                        ),
                         "providerPaymentConfig": {
                             "payWithWallet": self._config.pay_with_wallet,
                             "maxPaymentUsdc": self._config.max_payment_usdc
@@ -155,15 +176,17 @@ class SafeToCallActionProvider(ActionProvider[EvmWalletProvider]):
                             response.status_code,
                             f"SafeToCall API error (HTTP {response.status_code})",
                         ),
-                        "details": parse_body(body_text),
+                        "details": error_details(body_text),
                     },
                     indent=2,
                 )
 
-            answer = json.loads(body_text)
+            answer = parse_body(body_text)
+            if answer == body_text:
+                raise ValueError("the answer is not valid JSON (no verdict)")
             formatted = format_answer(answer, chain_id, validated.address, validated.days)
             remaining = response.headers.get("x-safetocall-free-remaining")
-            if remaining is not None and str(remaining).isdigit():
+            if remaining is not None and re.fullmatch(r"[0-9]{1,9}", remaining):
                 formatted["free_tier_remaining_today"] = int(remaining)
             return json.dumps(formatted, indent=2)
         except requests.Timeout as e:
@@ -171,14 +194,18 @@ class SafeToCallActionProvider(ActionProvider[EvmWalletProvider]):
                 {
                     "error": True,
                     "message": "SafeToCall request timed out (no verdict)",
-                    "details": f"{e}. A brand-new contract or token can take up to ~25 s to check; "
+                    "details": f"{clean_text(str(e), MAX_ERROR_LENGTH)}. A brand-new contract or token can take up to ~25 s to check; "
                     "keep timeout_seconds at 30 or more.",
                 },
                 indent=2,
             )
         except Exception as e:
             return json.dumps(
-                {"error": True, "message": "SafeToCall request failed", "details": str(e)},
+                {
+                    "error": True,
+                    "message": "SafeToCall request failed",
+                    "details": clean_text(str(e), MAX_ERROR_LENGTH),
+                },
                 indent=2,
             )
 
@@ -213,18 +240,25 @@ class SafeToCallActionProvider(ActionProvider[EvmWalletProvider]):
                 f"Invalid max_payment_usdc {max_payment_usdc!r}: must be a non-negative finite number"
             )
 
-        # Same pattern as the x402 action provider: spend cap enforced against the server's
-        # requirements and only payment options on the wallet's own network.
+        # Same pattern as the x402 action provider (spend cap, only the wallet's own network). On top
+        # of that asset, recipient, network and transfer method are pinned: none of them is taken
+        # from the 402 answer.
         client = x402ClientSync()
         client.set_spend_controls({"max_amount_per_payment": max_payment_usdc})
         wallet_networks = get_x402_networks(wallet_provider.get_network())
 
+        def is_payable(version: int, option: Any) -> bool:
+            return is_pinned_payment_option(version, option) and option.network in wallet_networks
+
         def payment_policy(version: int, requirements: list[Any]) -> list[Any]:
-            return [r for r in requirements if r.network in wallet_networks]
+            return [r for r in requirements if is_payable(version, r)]
 
         client.register_policy(payment_policy)
         register_exact_evm_client(client, EthAccountSigner(wallet_provider.to_signer()))
-        return x402_requests(client)
+        # The policy above is what keeps other options from being paid; the hook gives a clear error.
+        http_client = x402HTTPClientSync(client)
+        http_client.on_payment_required(require_payable_option(is_payable))
+        return build_paying_session(http_client, self._config.timeout_seconds)
 
     def _free_tier_header(self, wallet_provider: EvmWalletProvider) -> str:
         """Return the X-SafeToCall-Free header value, signing once per UTC day."""

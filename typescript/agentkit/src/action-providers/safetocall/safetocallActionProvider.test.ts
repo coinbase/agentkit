@@ -1,6 +1,6 @@
 import { readFileSync } from "fs";
 import { join } from "path";
-import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
+import { x402Client, x402HTTPClient, wrapFetchWithPayment } from "@x402/fetch";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import { EvmWalletProvider } from "../../wallet-providers";
 import { SafeToCallActionProvider, safeToCallActionProvider } from "./safetocallActionProvider";
@@ -23,6 +23,12 @@ const mockPayingFetch = jest.fn();
 jest
   .mocked(x402Client)
   .mockImplementation(() => mockX402Client as unknown as InstanceType<typeof x402Client>);
+jest.mocked(x402HTTPClient).mockImplementation(
+  () =>
+    ({
+      onPaymentRequired: jest.fn().mockReturnThis(),
+    }) as unknown as InstanceType<typeof x402HTTPClient>,
+);
 jest.mocked(wrapFetchWithPayment).mockReturnValue(mockPayingFetch);
 
 const mockFetch = jest.fn();
@@ -50,21 +56,11 @@ const makeResponse = (options: {
   status: number;
   body?: unknown;
   headers?: Record<string, string>;
-}): Response => {
-  const headers = new Map(
-    Object.entries(options.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]),
+}): Response =>
+  new Response(
+    typeof options.body === "string" ? options.body : JSON.stringify(options.body ?? {}),
+    { status: options.status, headers: options.headers },
   );
-  return {
-    status: options.status,
-    ok: options.status >= 200 && options.status < 300,
-    headers: { get: (name: string) => headers.get(name.toLowerCase()) ?? null },
-    text: jest
-      .fn()
-      .mockResolvedValue(
-        typeof options.body === "string" ? options.body : JSON.stringify(options.body ?? {}),
-      ),
-  } as unknown as Response;
-};
 
 const ANSWER = {
   schema: "safetocall/v0.2",
@@ -96,7 +92,7 @@ describe("SafeToCallActionProvider", () => {
 
   describe("checkContractBeforeSend", () => {
     it("returns the answer with the verdict, request and not_checked list", async () => {
-      mockFetch.mockResolvedValue(makeResponse({ status: 200, body: ANSWER }));
+      mockFetch.mockImplementation(async () => makeResponse({ status: 200, body: ANSWER }));
       const provider = safeToCallActionProvider();
 
       const result = JSON.parse(
@@ -122,7 +118,7 @@ describe("SafeToCallActionProvider", () => {
     });
 
     it("does not map the word 'safe' to no_flags_found (no usable verdict)", async () => {
-      mockFetch.mockResolvedValue(
+      mockFetch.mockImplementation(async () =>
         makeResponse({ status: 200, body: { ...ANSWER, verdict: "safe" } }),
       );
       const result = JSON.parse(
@@ -141,7 +137,7 @@ describe("SafeToCallActionProvider", () => {
     it.each([[undefined], [[]]])(
       "treats an answer with not_checked %p as malformed (no usable verdict)",
       async notChecked => {
-        mockFetch.mockResolvedValue(
+        mockFetch.mockImplementation(async () =>
           makeResponse({ status: 200, body: { ...ANSWER, not_checked: notChecked } }),
         );
         const result = JSON.parse(
@@ -153,13 +149,14 @@ describe("SafeToCallActionProvider", () => {
 
         expect(result.verdict).toBeNull();
         expect(result.malformed).toBe("not_checked missing or empty");
+        expect(result.verdict_as_returned).toBe("no_flags_found");
         expect(result.not_checked).toEqual([]);
       },
     );
 
     it("parses the service's final signed v0.2 example answer", async () => {
       const example = JSON.parse(readFileSync(join(__dirname, "example_answer_v0_2.json"), "utf8"));
-      mockFetch.mockResolvedValue(makeResponse({ status: 200, body: example }));
+      mockFetch.mockImplementation(async () => makeResponse({ status: 200, body: example }));
       const result = JSON.parse(
         await safeToCallActionProvider().checkContractBeforeSend(makeWallet(), {
           address: example.query.address,
@@ -170,6 +167,16 @@ describe("SafeToCallActionProvider", () => {
       expect(result.verdict).toBe("caution");
       expect(result.malformed).toBeUndefined();
       expect(result.verdict_as_returned).toBeUndefined();
+      expect(result.omitted).toMatchObject({
+        invalid_values: 0,
+        texts_shortened: 0,
+        texts_cleaned: 0,
+      });
+      expect(result.proxy.implementation).toBe(example.proxy.implementation);
+      expect(result.control.proxy_admin.owner.kind).toBe("contract-unrecognized");
+      expect(result.code_history.last_code_change.tx).toBe(
+        example.code_history.last_code_change.tx,
+      );
       expect(result.reason).toBe(example.reason);
       expect(result.checked_at_block).toBe(example.checked_at_block);
       const first = example.evidence[0];
@@ -183,7 +190,7 @@ describe("SafeToCallActionProvider", () => {
     });
 
     it("passes stop and caution verdicts through with their signals", async () => {
-      mockFetch.mockResolvedValue(
+      mockFetch.mockImplementation(async () =>
         makeResponse({
           status: 200,
           body: {
@@ -207,8 +214,13 @@ describe("SafeToCallActionProvider", () => {
     });
 
     it("bounds the evidence list", async () => {
-      const evidence = Array.from({ length: 12 }, (_, i) => ({ label: `e${i}`, url: `u${i}` }));
-      mockFetch.mockResolvedValue(makeResponse({ status: 200, body: { ...ANSWER, evidence } }));
+      const evidence = Array.from({ length: 12 }, (_, i) => ({
+        label: `e${i}`,
+        url: `https://etherscan.io/tx/${i}`,
+      }));
+      mockFetch.mockImplementation(async () =>
+        makeResponse({ status: 200, body: { ...ANSWER, evidence } }),
+      );
       const result = JSON.parse(
         await safeToCallActionProvider().checkContractBeforeSend(makeWallet(), {
           address: CONTRACT,
@@ -221,7 +233,7 @@ describe("SafeToCallActionProvider", () => {
     });
 
     it("derives the chain id from the wallet network when chainId is omitted", async () => {
-      mockFetch.mockResolvedValue(makeResponse({ status: 200, body: ANSWER }));
+      mockFetch.mockImplementation(async () => makeResponse({ status: 200, body: ANSWER }));
       await safeToCallActionProvider().checkContractBeforeSend(
         makeWallet({ networkId: "arbitrum-mainnet", chainId: "42161" }),
         { address: CONTRACT },
@@ -246,11 +258,11 @@ describe("SafeToCallActionProvider", () => {
     });
 
     it("uses the configured API base URL, then SAFETOCALL_API_URL", async () => {
-      mockFetch.mockResolvedValue(makeResponse({ status: 200, body: ANSWER }));
+      mockFetch.mockImplementation(async () => makeResponse({ status: 200, body: ANSWER }));
       await safeToCallActionProvider({
-        apiBaseUrl: "http://127.0.0.1:8402/",
+        apiBaseUrl: "https://127.0.0.1:8402/",
       }).checkContractBeforeSend(makeWallet(), { address: CONTRACT, chainId: 1 });
-      expect(mockFetch.mock.calls[0][0]).toBe(`http://127.0.0.1:8402/v1/contract/1/${CONTRACT}`);
+      expect(mockFetch.mock.calls[0][0]).toBe(`https://127.0.0.1:8402/v1/contract/1/${CONTRACT}`);
 
       process.env.SAFETOCALL_API_URL = "https://staging.example.test";
       await safeToCallActionProvider().checkContractBeforeSend(makeWallet(), {
@@ -286,7 +298,7 @@ describe("SafeToCallActionProvider", () => {
           },
         ],
       };
-      mockFetch.mockResolvedValue(
+      mockFetch.mockImplementation(async () =>
         makeResponse({
           status: 402,
           body: {},
@@ -306,7 +318,7 @@ describe("SafeToCallActionProvider", () => {
 
       expect(result.error).toBe(true);
       expect(result.status).toBe(402);
-      expect(result.details).toContain("nothing was charged");
+      expect(result.details).toContain("Nothing was charged");
       expect(result.paymentOptions).toEqual([
         {
           scheme: "exact",
@@ -321,7 +333,7 @@ describe("SafeToCallActionProvider", () => {
     });
 
     it("reads 402 requirements from the body when there is no header", async () => {
-      mockFetch.mockResolvedValue(
+      mockFetch.mockImplementation(async () =>
         makeResponse({
           status: 402,
           body: { x402Version: 1, accepts: [{ network: "base", maxAmountRequired: "20000" }] },
@@ -342,7 +354,7 @@ describe("SafeToCallActionProvider", () => {
       [503, "Chain data unavailable"],
       [500, "HTTP 500"],
     ])("describes HTTP %i responses", async (status, text) => {
-      mockFetch.mockResolvedValue(
+      mockFetch.mockImplementation(async () =>
         makeResponse({ status, body: { error: "chain 999 not supported" } }),
       );
       const result = JSON.parse(
@@ -390,7 +402,7 @@ describe("SafeToCallActionProvider", () => {
     });
 
     it("returns invalid JSON answers as an error", async () => {
-      mockFetch.mockResolvedValue(makeResponse({ status: 200, body: "<html>" }));
+      mockFetch.mockImplementation(async () => makeResponse({ status: 200, body: "<html>" }));
       const result = JSON.parse(
         await safeToCallActionProvider().checkContractBeforeSend(makeWallet(), {
           address: CONTRACT,
@@ -405,7 +417,7 @@ describe("SafeToCallActionProvider", () => {
 
   describe("free tier", () => {
     it("signs the free-tier message once per UTC day and sends the header", async () => {
-      mockFetch.mockResolvedValue(
+      mockFetch.mockImplementation(async () =>
         makeResponse({
           status: 200,
           body: ANSWER,
@@ -430,7 +442,7 @@ describe("SafeToCallActionProvider", () => {
     });
 
     it("reports a signing failure when the server then asks for payment", async () => {
-      mockFetch.mockResolvedValue(makeResponse({ status: 402, body: {} }));
+      mockFetch.mockImplementation(async () => makeResponse({ status: 402, body: {} }));
       const wallet = makeWallet();
       (wallet.signMessage as jest.Mock).mockRejectedValue(new Error("signing not supported"));
 
@@ -467,9 +479,17 @@ describe("SafeToCallActionProvider", () => {
       expect(mockFetch).not.toHaveBeenCalled();
 
       const policy = mockX402Client.registerPolicy.mock.calls[0][0];
-      expect(
-        policy(2, [{ network: "eip155:8453" }, { network: "eip155:84532" }, { network: "base" }]),
-      ).toEqual([{ network: "eip155:8453" }, { network: "base" }]);
+      const option = {
+        scheme: "exact",
+        network: "eip155:8453",
+        asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        payTo: "0x00c8dB9fa4CD4775CfB7B8A0EEec28e9e714574d",
+      };
+      const sepolia = { ...option, network: "eip155:84532" };
+      const v1 = { ...option, network: "base" };
+      expect(policy(2, [option, sepolia, v1])).toEqual([option]);
+      expect(policy(1, [option, sepolia, v1])).toEqual([v1]);
+      expect(policy(3, [option, sepolia, v1])).toEqual([]);
     });
 
     it("rejects an invalid payment cap without throwing", async () => {

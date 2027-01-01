@@ -1,6 +1,7 @@
 """Tests for the SafeToCall action provider (HTTP is mocked; no network)."""
 
 import base64
+import io
 import json
 import re
 from pathlib import Path
@@ -41,11 +42,12 @@ ANSWER = {
 
 
 def make_response(status, body=None, headers=None):
-    """Build a fake requests.Response."""
-    response = Mock()
+    """Build a requests.Response with an unread body."""
+    text = body if isinstance(body, str) else json.dumps(body if body is not None else {})
+    response = requests.Response()
     response.status_code = status
-    response.text = body if isinstance(body, str) else json.dumps(body if body is not None else {})
-    response.headers = {k.lower(): v for k, v in (headers or {}).items()}
+    response.raw = io.BytesIO(text.encode())
+    response.headers.update(headers or {})
     return response
 
 
@@ -140,10 +142,12 @@ def test_token_no_flags_found_needs_checks_passed(wallet, mock_get):
 
 
 def test_example_answer_v0_2_parses(wallet, mock_get):
-    """The final signed example answer (schema safetocall/v0.2) comes through unchanged."""
+    """The final signed example answer (schema safetocall/v0.2) keeps its facts, its reason and its signature."""
     example = json.loads((FIXTURES / "example_answer_v0_2.json").read_text(encoding="utf-8"))
     mock_get.return_value = make_response(200, example)
-    result = call(safetocall_action_provider(), wallet, chain_id=1)
+    result = call(
+        safetocall_action_provider(), wallet, chain_id=1, address=example["query"]["address"]
+    )
 
     assert result["verdict"] == "caution"
     assert result["reason"] == example["reason"]
@@ -158,11 +162,17 @@ def test_example_answer_v0_2_parses(wallet, mock_get):
     assert result["signature"]["scheme"] == "EIP-191 personal_sign"
     assert set(result["signature"]) == {"scheme", "signer", "message", "signature", "verify"}
     assert "verdict_as_returned" not in result and "malformed" not in result
+    assert result["proxy"]["implementation"] == example["proxy"]["implementation"]
+    assert result["control"]["proxy_admin"]["owner"]["kind"] == "contract-unrecognized"
+    last_change = example["code_history"]["last_code_change"]
+    assert result["code_history"]["last_code_change"]["tx"] == last_change["tx"]
+    counts = result["omitted"]
+    assert counts["invalid_values"] == counts["texts_shortened"] == counts["texts_cleaned"] == 0
 
 
 def test_stop_verdict_and_bounded_evidence(wallet, mock_get):
     """Stop verdicts pass through and evidence is bounded."""
-    evidence = [{"label": f"e{i}", "url": f"u{i}"} for i in range(11)]
+    evidence = [{"label": f"e{i}", "url": f"https://etherscan.io/tx/{i}"} for i in range(11)]
     mock_get.return_value = make_response(
         200, {**ANSWER, "verdict": "stop", "evidence": evidence, "verdict_signals": ["x"]}
     )
@@ -201,13 +211,13 @@ def test_invalid_input(wallet, mock_get):
 
 def test_api_base_url_config_and_env(wallet, mock_get, monkeypatch):
     """The base URL comes from config, then SAFETOCALL_API_URL."""
-    mock_get.return_value = make_response(200, ANSWER)
+    mock_get.side_effect = lambda *_, **__: make_response(200, ANSWER)
     call(
-        safetocall_action_provider(SafeToCallConfig(api_base_url="http://127.0.0.1:8402/")),
+        safetocall_action_provider(SafeToCallConfig(api_base_url="https://127.0.0.1:8402/")),
         wallet,
         chain_id=1,
     )
-    assert mock_get.call_args.args[0] == f"http://127.0.0.1:8402/v1/contract/1/{CONTRACT}"
+    assert mock_get.call_args.args[0] == f"https://127.0.0.1:8402/v1/contract/1/{CONTRACT}"
 
     monkeypatch.setenv("SAFETOCALL_API_URL", "https://staging.example.test")
     call(safetocall_action_provider(), wallet, chain_id=1)
@@ -249,7 +259,7 @@ def test_402_returns_payment_requirements(wallet, mock_get):
     result = call(safetocall_action_provider(), wallet, chain_id=1)
 
     assert result["status"] == 402
-    assert "nothing was charged" in result["details"]
+    assert "Nothing was charged" in result["details"]
     assert result["paymentOptions"][0]["amount"] == "20000"
     assert result["paymentOptions"][0]["network"] == "eip155:84532"
     assert result["freeTier"].startswith("5/day")
@@ -279,7 +289,9 @@ def test_network_error(wallet, mock_get):
 
 def test_free_tier_signs_once_per_day(wallet, mock_get):
     """The free-tier message is signed once per UTC day and sent as a header."""
-    mock_get.return_value = make_response(200, ANSWER, {"X-SafeToCall-Free-Remaining": "4"})
+    mock_get.side_effect = lambda *_, **__: make_response(
+        200, ANSWER, {"X-SafeToCall-Free-Remaining": "4"}
+    )
     provider = safetocall_action_provider(
         SafeToCallConfig(use_free_tier=True, utc_day=lambda: "2026-12-09")
     )
@@ -311,7 +323,7 @@ def test_pay_with_wallet_uses_capped_x402_session(wallet, mock_get):
         patch(f"{MODULE}.x402ClientSync", return_value=client),
         patch(f"{MODULE}.register_exact_evm_client") as register,
         patch(f"{MODULE}.EthAccountSigner"),
-        patch(f"{MODULE}.x402_requests", return_value=session),
+        patch(f"{MODULE}.build_paying_session", return_value=session),
     ):
         result = call(
             safetocall_action_provider(
@@ -328,8 +340,16 @@ def test_pay_with_wallet_uses_capped_x402_session(wallet, mock_get):
     mock_get.assert_not_called()
 
     policy = client.register_policy.call_args.args[0]
-    reqs = [Mock(network="eip155:8453"), Mock(network="eip155:84532"), Mock(network="base")]
-    assert [r.network for r in policy(2, reqs)] == ["eip155:8453", "base"]
+    pinned = {
+        "scheme": "exact",
+        "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "pay_to": "0x00c8dB9fa4CD4775CfB7B8A0EEec28e9e714574d",
+        "extra": None,
+    }
+    reqs = [Mock(network=n, **pinned) for n in ("eip155:8453", "eip155:84532", "base")]
+    assert [r.network for r in policy(2, reqs)] == ["eip155:8453"]
+    assert [r.network for r in policy(1, reqs)] == ["base"]
+    assert policy(3, reqs) == []
 
 
 def test_invalid_payment_cap(wallet, mock_get):
@@ -376,8 +396,9 @@ def test_utils():
 
 def test_evidence_reads_label_first_then_what(wallet, mock_get):
     """Evidence links come out as {label, what, url}; label first, then what."""
+    url = "https://etherscan.io/tx/0x1"
     evidence = [
-        {"label": "address", "what": "address", "url": "u1"},
+        {"label": "address", "what": "address", "url": url},
         {"what": "proxy implementation", "url": "u2"},
         "not an object",
     ]
@@ -385,9 +406,11 @@ def test_evidence_reads_label_first_then_what(wallet, mock_get):
     result = call(safetocall_action_provider(), wallet, chain_id=1)
 
     assert result["evidence"] == [
-        {"label": "address", "what": "address", "url": "u1"},
-        {"label": "proxy implementation", "what": "proxy implementation", "url": "u2"},
+        {"label": "address", "what": "address", "url": url},
+        {"label": "proxy implementation", "what": "proxy implementation", "url": None},
     ]
+    assert result["evidence_truncated"] == 1
+    assert result["evidence_links_removed"] == 1
 
 
 def test_timeout_is_an_error_without_verdict(wallet, mock_get):

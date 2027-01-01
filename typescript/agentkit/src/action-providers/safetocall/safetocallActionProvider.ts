@@ -1,22 +1,27 @@
 import { getAddress } from "viem";
 import { z } from "zod";
-import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
+import { x402Client, x402HTTPClient, wrapFetchWithPayment } from "@x402/fetch";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import { ActionProvider } from "../actionProvider";
 import { CreateAction } from "../actionDecorator";
 import { Network } from "../../network";
 import { EvmWalletProvider } from "../../wallet-providers";
-import { createNoRedirectFetch, getX402Networks } from "../x402/utils";
+import { getX402Networks } from "../x402/utils";
 import {
   SAFETOCALL_DEFAULT_API_URL,
   SAFETOCALL_DEFAULT_MAX_PAYMENT_USDC,
   SAFETOCALL_DEFAULT_TIMEOUT_MS,
   SAFETOCALL_FREE_TIER_HEADER,
+  SAFETOCALL_MAX_ERROR_LENGTH,
+  SAFETOCALL_MAX_TEXT_LENGTH,
 } from "./constants";
+import { cleanText } from "./sanitize";
 import { CheckContractBeforeSendSchema } from "./schemas";
-import { SafeToCallActionProviderConfig, SafeToCallAnswer } from "./types";
+import { createGuardedFetch, isPinnedPaymentOption, validateApiBaseUrl } from "./transport";
+import { SafeToCallActionProviderConfig } from "./types";
 import {
   buildCheckUrl,
+  errorDetails,
   formatAnswer,
   freeTierMessage,
   parseBody,
@@ -48,11 +53,14 @@ export class SafeToCallActionProvider extends ActionProvider<EvmWalletProvider> 
    * Creates a new SafeToCallActionProvider.
    *
    * @param config - Optional configuration (API base URL, payment and free-tier options)
+   * @throws When the API base URL is not a plain https:// URL
    */
   constructor(config: SafeToCallActionProviderConfig = {}) {
     super("safetocall", []);
     this.config = {
-      apiBaseUrl: config.apiBaseUrl ?? process.env.SAFETOCALL_API_URL ?? SAFETOCALL_DEFAULT_API_URL,
+      apiBaseUrl: validateApiBaseUrl(
+        config.apiBaseUrl || process.env.SAFETOCALL_API_URL || SAFETOCALL_DEFAULT_API_URL,
+      ),
       fetch: config.fetch,
       payWithWallet: config.payWithWallet ?? false,
       maxPaymentUsdc: config.maxPaymentUsdc ?? SAFETOCALL_DEFAULT_MAX_PAYMENT_USDC,
@@ -122,16 +130,27 @@ Paid per call over x402 (USDC) or via a daily free tier; if neither is configure
           response.headers.get("payment-required") ?? response.headers.get("x-payment-required"),
           bodyText,
         );
+        const { options, left } = summarizePaymentOptions(required);
         return JSON.stringify(
           {
             error: true,
             status: 402,
             message: "Payment required",
             details:
-              "SafeToCall answered HTTP 402: this check is paid per call over x402. No verdict was returned and nothing was charged.",
-            paymentOptions: summarizePaymentOptions(required),
-            freeTier: response.headers.get("x-safetocall-free-tier"),
-            freeTierRejected: response.headers.get("x-safetocall-free-rejected") ?? freeTierError,
+              "SafeToCall answered HTTP 402: this check is paid per call over x402. No verdict was returned." +
+              (this.config.payWithWallet || this.config.fetch
+                ? " If a payment was signed for this request, check the wallet before trying again."
+                : " Nothing was charged."),
+            paymentOptions: options,
+            ...(left > 0 ? { paymentOptionsOmitted: left } : {}),
+            freeTier: cleanText(
+              response.headers.get("x-safetocall-free-tier") ?? "",
+              SAFETOCALL_MAX_TEXT_LENGTH,
+            ),
+            freeTierRejected: cleanText(
+              response.headers.get("x-safetocall-free-rejected") ?? freeTierError ?? "",
+              SAFETOCALL_MAX_TEXT_LENGTH,
+            ),
             providerPaymentConfig: {
               payWithWallet: this.config.payWithWallet,
               maxPaymentUsdc: this.config.payWithWallet ? this.config.maxPaymentUsdc : null,
@@ -150,22 +169,29 @@ Paid per call over x402 (USDC) or via a daily free tier; if neither is configure
             error: true,
             status: response.status,
             message: this.statusMessage(response.status),
-            details: parseBody(bodyText),
+            details: errorDetails(bodyText),
           },
           null,
           2,
         );
       }
 
-      const answer = JSON.parse(bodyText) as SafeToCallAnswer;
+      const answer = parseBody(bodyText);
+      if (answer === bodyText) {
+        throw new Error("the answer is not valid JSON (no verdict)");
+      }
       const formatted = formatAnswer(answer, { chainId, address: args.address, days: args.days });
       const remaining = response.headers.get("x-safetocall-free-remaining");
-      if (remaining !== null) {
+      if (remaining !== null && /^\d{1,9}$/.test(remaining)) {
         formatted.free_tier_remaining_today = Number(remaining);
       }
       return JSON.stringify(formatted, null, 2);
     } catch (error) {
       const timedOut = error instanceof Error && error.name === "TimeoutError";
+      const details = cleanText(
+        error instanceof Error ? error.message : String(error),
+        SAFETOCALL_MAX_ERROR_LENGTH,
+      );
       return JSON.stringify(
         {
           error: true,
@@ -173,10 +199,8 @@ Paid per call over x402 (USDC) or via a daily free tier; if neither is configure
             ? "SafeToCall request timed out (no verdict)"
             : "SafeToCall request failed",
           details: timedOut
-            ? `${error.message}. A brand-new contract or token can take up to ~25 s to check; keep timeoutMs at 30000 or more.`
-            : error instanceof Error
-              ? error.message
-              : String(error),
+            ? `${details}. A brand-new contract or token can take up to ~25 s to check; keep timeoutMs at 30000 or more.`
+            : details,
         },
         null,
         2,
@@ -207,16 +231,19 @@ Paid per call over x402 (USDC) or via a daily free tier; if neither is configure
   }
 
   /**
-   * Builds the fetch used for a request: the configured fetch (or global fetch), wrapped with x402
-   * payment from the agent wallet when payWithWallet is enabled.
+   * Builds the fetch used for a request: the configured fetch (or global fetch) without redirects and
+   * with bounded responses, wrapped with x402 payment from the agent wallet when payWithWallet is
+   * enabled.
    *
    * @param walletProvider - The wallet provider
    * @returns The fetch implementation
    */
   private buildFetch(walletProvider: EvmWalletProvider): typeof fetch {
-    const baseFetch: typeof fetch = this.config.fetch ?? ((input, init) => fetch(input, init));
+    const guardedFetch = createGuardedFetch(
+      this.config.fetch ?? ((input, init) => fetch(input, init)),
+    );
     if (!this.config.payWithWallet) {
-      return baseFetch;
+      return guardedFetch;
     }
 
     const { maxPaymentUsdc } = this.config;
@@ -227,12 +254,15 @@ Paid per call over x402 (USDC) or via a daily free tier; if neither is configure
     }
 
     const client = new x402Client();
-    // Same pattern as the x402 action provider: spend cap enforced against the server's requirements
-    // and only payment options on the wallet's own network.
+    // Same pattern as the x402 action provider (spend cap, only the wallet's own network). On top of
+    // that asset, recipient, network and transfer method are pinned: none of them is taken from the
+    // 402 answer.
     client.setSpendControls({ maxAmountPerPayment: maxPaymentUsdc });
     const walletNetworks = getX402Networks(walletProvider.getNetwork());
-    client.registerPolicy((_x402Version, requirements) =>
-      requirements.filter(requirement => walletNetworks.includes(requirement.network)),
+    const isPayable = (x402Version: number, option: { network: string }) =>
+      isPinnedPaymentOption(x402Version, option) && walletNetworks.includes(option.network);
+    client.registerPolicy((x402Version, requirements) =>
+      requirements.filter(requirement => isPayable(x402Version, requirement)),
     );
 
     const account = walletProvider.toSigner();
@@ -253,7 +283,17 @@ Paid per call over x402 (USDC) or via a daily free tier; if neither is configure
     };
     registerExactEvmScheme(client, { signer });
 
-    return wrapFetchWithPayment(createNoRedirectFetch(baseFetch), client);
+    // The policy above is what keeps other options from being paid; this hook runs before the client
+    // selects or signs anything and gives a clear error.
+    const httpClient = new x402HTTPClient(client).onPaymentRequired(async ({ paymentRequired }) => {
+      const { x402Version, accepts } = paymentRequired;
+      if (!Array.isArray(accepts) || !accepts.some(option => isPayable(x402Version, option))) {
+        throw new Error(
+          "No payment option matches the pinned payment (USDC on Base to SafeToCall's address, from a wallet on Base); nothing was signed or paid",
+        );
+      }
+    });
+    return wrapFetchWithPayment(guardedFetch, httpClient);
   }
 
   /**

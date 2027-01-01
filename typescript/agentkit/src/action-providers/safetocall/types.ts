@@ -52,7 +52,7 @@ export interface SafeToCallToken {
 
 /**
  * Answer of `GET /v1/contract/{chain_id}/{address}` (schema `safetocall/v0.2`).
- * Only the fields this provider reads are typed; everything else is passed through.
+ * Untrusted: only the fields in answerFields.ts reach the action output, cleaned and bounded.
  */
 export interface SafeToCallAnswer {
   [key: string]: unknown;
@@ -73,6 +73,18 @@ export interface SafeToCallAnswer {
 }
 
 /**
+ * The request an answer belongs to.
+ */
+export interface SafeToCallRequest {
+  /** EVM chain id */
+  chainId: number;
+  /** Contract address */
+  address: string;
+  /** Look-back window in days, if given */
+  days?: number;
+}
+
+/**
  * x402 payment requirements returned with HTTP 402.
  */
 export interface SafeToCallPaymentRequired {
@@ -88,17 +100,20 @@ export interface SafeToCallPaymentRequired {
 export interface SafeToCallActionProviderConfig {
   /**
    * API base URL. Defaults to the SAFETOCALL_API_URL environment variable, then https://safetocall.xyz.
+   * Must start with https:// (no credentials, query or fragment); the constructor throws otherwise.
    */
   apiBaseUrl?: string;
 
   /**
    * Fetch implementation used for requests. Pass an x402-capable fetch (for example one built with
-   * `wrapFetchWithPayment` from `@x402/fetch`) to pay with a signer other than the agent wallet.
+   * `wrapFetchWithPayment` from `@x402/fetch`) to pay with a signer other than the agent wallet. It is called with
+   * `redirect: "manual"`; redirects are never followed and responses are size-limited.
    */
   fetch?: typeof fetch;
 
   /**
    * Pay for each check from the agent wallet over x402 (USDC), capped by `maxPaymentUsdc`.
+   * Only USDC on Base to SafeToCall's receiving address is ever signed, whatever the 402 answer says.
    * Defaults to false: without payment the action returns the 402 payment requirements.
    */
   payWithWallet?: boolean;
