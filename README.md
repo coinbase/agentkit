@@ -190,6 +190,8 @@ agentkit/
 
 ## ⚠️ Managing Risk
 
+> **Third-party integrations:** Coinbase does not endorse or certify a third-party action provider or the services it uses by including it in AgentKit. Before enabling one, review who operates it, which data leaves your application, what it can do with your wallet, and what fees you may incur.
+
 AgentKit gives an AI agent a wallet. LLMs do not reliably distinguish instructions from data, so text that reaches the model's context can influence which actions the agent takes, including transfers. This is inherent to the design and cannot be resolved within the SDK.
 
 Every surface that feeds the model text increases the injection surface:

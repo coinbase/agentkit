@@ -57,6 +57,7 @@ A couple of things to include in your PR for completeness:
 
 - [ ] Added documentation to all relevant README.md files
 - [ ] Added a changelog entry
+- [ ] For third-party providers: documented the service, data sharing, permissions and costs, and tested opt-in behavior (or not applicable)
 
 <!--
 For instructions on adding documentation:

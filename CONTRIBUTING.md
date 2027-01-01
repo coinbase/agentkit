@@ -87,6 +87,8 @@ These are the high level steps to contribute changes:
 
 These steps are highly dependent on the language you're working in, so check out the [language-specific guides](#language-specific-guides) for the language you're working in.
 
+For a new third-party action provider, document the maintainer, service operator, external endpoints, data shared, credentials, supported networks and fees in the provider README. Include a minimal opt-in example. Keep the integration out of default configurations and require separate, explicit consent for paid actions. Add tests for the disabled and unpaid defaults, unavailable services and invalid responses. Do not imply Coinbase endorsement. See the [security policy](SECURITY.md).
+
 4. **Pull Request Process**
 
 Once you have your changes ready, there are a few more steps to open a PR and get it merged:

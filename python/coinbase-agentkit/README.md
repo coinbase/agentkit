@@ -219,6 +219,8 @@ agent_kit = AgentKit(AgentKitConfig(
 
 ## Action Providers
 
+> **Third-party integrations:** Coinbase does not endorse or certify a third-party action provider or the services it uses by including it in AgentKit. Before enabling one, review who operates it, which data leaves your application, what it can do with your wallet, and what fees you may incur.
+
 This section provides a detailed list of all available action providers and their actions.
 
 <details>
