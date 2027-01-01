@@ -34,9 +34,10 @@ interface RectaReply {
 const MAX_ERROR_LENGTH = 300;
 const MAX_LIST_LENGTH = 50;
 const MAX_VALID_FOR_SECONDS = 3600;
+const MAX_RETRY_AFTER_SECONDS = 86_400;
 const CODE = /^[A-Z][A-Z0-9_]{0,47}$/;
 const FIELD =
-  /^(schema|source_network|source_asset|destination_network|destination_asset|amount|sender|recipient|baseline_provider|constraints\.[a-z_]{1,40}|execution_authority\.[a-z_]{1,40})$/;
+  /^(schema|source_network|source_asset|destination_network|destination_asset|amount|sender|recipient|baseline_provider|constraints\.(guarantee_class|latency_class|destination_execution)|execution_authority\.(headroom|source_max_fee_per_gas_wei|source_max_priority_fee_per_gas_wei))$/;
 const ADDRESS = /^0x[a-fA-F0-9]{40}$/;
 const DIGITS = /^\d{1,30}$/;
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
@@ -390,16 +391,12 @@ function trialAnswerOf(body: Json, baselineProvider: string, amount: string): Js
   if (body.baseline_provider !== baselineProvider) {
     throw new Error("Recta's answer is for another route than the one declared");
   }
-  const validFor = countOf(body.valid_for_seconds);
   const common = {
     outcome,
     baseline_provider: baselineProvider,
     billable: false,
     ...optional("observed_at", matchOf(body.observed_at, ISO_TIME)),
-    ...optional(
-      "valid_for_seconds",
-      validFor !== undefined && validFor <= MAX_VALID_FOR_SECONDS ? validFor : undefined,
-    ),
+    ...optional("valid_for_seconds", boundedCountOf(body.valid_for_seconds, MAX_VALID_FOR_SECONDS)),
   };
   if (outcome === "SAVING_FOUND") {
     const saving = atomicOf(body.saving_usdc_atomic);
@@ -459,7 +456,10 @@ function refusalOf(reply: RectaReply): Json {
     reason_code: reasonCode,
     ...optional("field", matchOf(body.field, FIELD)),
     ...optional("retryable", typeof body.retryable === "boolean" ? body.retryable : undefined),
-    ...optional("retry_after_seconds", countOf(body.retry_after_seconds)),
+    ...optional(
+      "retry_after_seconds",
+      boundedCountOf(body.retry_after_seconds, MAX_RETRY_AFTER_SECONDS),
+    ),
     ...optional("hint", hasOwn(REFUSAL_HINTS, reasonCode) ? REFUSAL_HINTS[reasonCode] : undefined),
   };
 }
@@ -604,6 +604,18 @@ function codeOf(value: unknown): string | undefined {
  */
 function countOf(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * A non-negative safe integer up to a bound, or undefined.
+ *
+ * @param value - The value.
+ * @param max - The largest value accepted.
+ * @returns The integer, or undefined.
+ */
+function boundedCountOf(value: unknown, max: number): number | undefined {
+  const n = countOf(value);
+  return n !== undefined && n <= max ? n : undefined;
 }
 
 /**
