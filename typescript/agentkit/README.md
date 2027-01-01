@@ -555,6 +555,23 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>QEDFY</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>qedfy_status</code></td>
+    <td width="768">Free. Checks whether the QEDFY pre-execution check service on Base is open and its price; the node's stats are verified against the pinned issuer key.</td>
+</tr>
+<tr>
+    <td width="200"><code>qedfy_max_safe_payout</code></td>
+    <td width="768">Free and local. Computes the largest USDC payout that keeps the treasury at or above its floor.</td>
+</tr>
+<tr>
+    <td width="200"><code>qedfy_preflight_check</code></td>
+    <td width="768">Paid (0.25 USDC over x402 on Base). Returns a signed ALLOW/BLOCK verdict before a USDC payout, with an Ed25519 receipt verified offline; fails closed.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Superfluid</strong></summary>
 <table width="100%">
 <tr>
