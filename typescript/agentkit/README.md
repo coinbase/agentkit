@@ -609,6 +609,27 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>TRNCH</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>get_trnch_stats</code></td>
+    <td width="768">Fetches TRNCH launch screening numbers for the last 24 hours on Robinhood Chain.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_trnch_heat</code></td>
+    <td width="768">Fetches the live feed of screened Robinhood Chain launches.</td>
+</tr>
+<tr>
+    <td width="200"><code>trnch_buy</code></td>
+    <td width="768">Buys a Robinhood Chain token with USDG at the best of nine routers, after checking and simulating the swap.</td>
+</tr>
+<tr>
+    <td width="200"><code>trnch_sell</code></td>
+    <td width="768">Sells a percent of a token balance for USDG, after checking and simulating the swap.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Twitter</strong></summary>
 <table width="100%">
 <tr>
