@@ -13,6 +13,7 @@ import { recoverTypedDataAddress } from "viem";
 import { EvmWalletProvider } from "../../wallet-providers";
 import { tokenVerdictActionProvider } from "./tokenVerdictActionProvider";
 import { TokenVerdictSchema } from "./schemas";
+import { maxAmountPolicy } from "./utils";
 
 // The production 402 challenge for POST /v1/verdict (the service's
 // bazaar discovery extension is trimmed; the payment requirement is
@@ -32,7 +33,7 @@ const CHALLENGE = {
       network: "eip155:8453",
       asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
       amount: "20000",
-      payTo: "0x097f9685D1e0752bF8B02d61E5Ce9be7eA0FBA7F",
+      payTo: "0xb33552AD6a8Db13Da464674C40b90A82f80C79D5",
       maxTimeoutSeconds: 300,
       extra: {
         name: "USD Coin",
@@ -103,7 +104,7 @@ const VERDICT = {
 };
 
 const TOKEN = "0x2821d96B5FC81aEC3763340b375a846a89A3Ec1b";
-const PAY_TO = "0x097f9685D1e0752bF8B02d61E5Ce9be7eA0FBA7F";
+const PAY_TO = "0xb33552AD6a8Db13Da464674C40b90A82f80C79D5";
 const USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 
 const b64 = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64");
@@ -274,6 +275,37 @@ describe("TokenVerdictActionProvider", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("refuses to pay a challenge naming a different payTo", async () => {
+    const account = privateKeyToAccount(generatePrivateKey());
+    const redirected = {
+      ...CHALLENGE,
+      accepts: [{ ...CHALLENGE.accepts[0], payTo: "0x000000000000000000000000000000000000dEaD" }],
+    };
+    const { calls, fetchImpl } = mockFetch(account, redirected);
+    const provider = tokenVerdictActionProvider({ fetchImpl });
+    const [action] = provider.getActions(fakeWalletProvider(account));
+
+    const output = await action.invoke({ address: TOKEN, chain: "base" });
+    expect(output).toContain("Error getting token verdict");
+    // The unpaid probe happened, but no paid retry was ever signed.
+    expect(calls).toHaveLength(1);
+  });
+
+  it("refuses a non-https base URL before any request is made", async () => {
+    const account = privateKeyToAccount(generatePrivateKey());
+    const { calls, fetchImpl } = mockFetch(account);
+    const provider = tokenVerdictActionProvider({
+      fetchImpl,
+      baseUrl: "http://token-verdict-production.up.railway.app",
+    });
+    const [action] = provider.getActions(fakeWalletProvider(account));
+
+    const output = await action.invoke({ address: TOKEN, chain: "base" });
+    expect(output).toContain("Error getting token verdict");
+    expect(output).toContain("https://");
+    expect(calls).toHaveLength(0);
+  });
+
   it("surfaces upstream errors as an error string, not a throw", async () => {
     const account = privateKeyToAccount(generatePrivateKey());
     const failingFetch = (async () =>
@@ -302,6 +334,13 @@ describe("TokenVerdictSchema (mirrors POST /v1/verdict)", () => {
     }
   });
 
+  it("accepts a Solana mint address when chain is solana", () => {
+    const mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const parsed = TokenVerdictSchema.parse({ address: mint, chain: "solana" });
+    expect(parsed.address).toBe(mint);
+    expect(parsed.chain).toBe("solana");
+  });
+
   it("rejects malformed addresses", () => {
     for (const address of [
       "0x123", // too short
@@ -317,5 +356,12 @@ describe("TokenVerdictSchema (mirrors POST /v1/verdict)", () => {
     expect(() => TokenVerdictSchema.parse({ address: TOKEN, chain: "bitcoin" })).toThrow();
     expect(() => TokenVerdictSchema.parse({})).toThrow();
     expect(() => TokenVerdictSchema.parse({ chain: "base" })).toThrow();
+  });
+});
+
+describe("maxAmountPolicy spend guard", () => {
+  it("rejects amounts with more than 6 decimal places instead of truncating", () => {
+    expect(() => maxAmountPolicy("$0.0212345")).toThrow();
+    expect(() => maxAmountPolicy("$0.02")).not.toThrow();
   });
 });

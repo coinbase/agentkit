@@ -90,7 +90,7 @@ The provider adapts the AgentKit wallet provider into an x402 signer (`EvmWallet
 2. The client signs an EIP-3009 `TransferWithAuthorization` for $0.02 USDC on Base with the agent wallet and retries with the `PAYMENT-SIGNATURE` header.
 3. The service verifies and settles through its facilitator server-side.
 
-A spend guard caps each call at the known price: a payment policy filters the challenge's payment requirements to USDC-on-Base requirements at or under `maxAmountPerPayment` (default `"$0.02"`) before anything is signed, so a repriced or hostile endpoint can never silently charge the agent more.
+A spend guard caps each call at the known price and pins the recipient: a payment policy filters the challenge's payment requirements to USDC-on-Base requirements payable to the service's known `payTo` at or under `maxAmountPerPayment` (default `"$0.02"`) before anything is signed, so a repriced or hostile endpoint can never silently charge the agent more — or pay anyone else.
 
 ## Relationship to the Generic x402 Provider
 

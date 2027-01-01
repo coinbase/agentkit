@@ -13,14 +13,17 @@ export const TokenVerdictSchema = z
   .object({
     address: z
       .string()
-      .regex(/^0x[a-fA-F0-9]{40}$/, "address must be a 0x token contract address")
-      .describe("Token contract address (0x...)"),
+      .refine(
+        value => /^0x[a-fA-F0-9]{40}$/.test(value) || /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value),
+        "address must be a 0x token contract address (base/ethereum) or a base58 mint address (solana)",
+      )
+      .describe("Token contract address (0x... on base/ethereum, base58 mint on solana)"),
     chain: z
       .enum(["base", "ethereum", "solana"])
       .default("base")
       .describe("Chain label: base | ethereum | solana"),
   })
-  .strict()
+  .strip()
   .describe("Instructions for getting a token risk verdict");
 
 export type TokenVerdictArgs = z.infer<typeof TokenVerdictSchema>;
