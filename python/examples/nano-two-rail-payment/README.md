@@ -39,7 +39,7 @@ python3 two_rail_payment.py
 
 To settle live, set `NANO_SEED` (a funded account's seed) and `TO_NANO`. The
 provider talks to `NANO_RPC_URL`, or by default to `https://rainstorm.city/api`
-with `https://node.somenano.com/proxy` as fallback:
+with `https://nanoslo.0x.no/proxy` as fallback:
 
 ```bash
 NANO_SEED=<64-hex seed> TO_NANO=nano_... python3 two_rail_payment.py

@@ -57,7 +57,7 @@ The provider speaks the standard Nano node JSON-RPC (``account_info``,
 answer with top-level fields and report failures in an ``error`` field. Set
 ``rpc_url`` or ``NANO_RPC_URL`` to use your own node; otherwise the provider
 uses ``https://rainstorm.city/api`` and falls back to
-``https://node.somenano.com/proxy`` when the first cannot be reached.
+``https://nanoslo.0x.no/proxy`` when the first cannot be reached.
 """
 
 from __future__ import annotations
@@ -120,7 +120,7 @@ class NanoWalletProvider(WalletProvider):
 
     #: Public nodes used when neither ``rpc_url`` nor ``NANO_RPC_URL`` is set,
     #: tried in order when one cannot be reached.
-    DEFAULT_RPC_URLS = ("https://rainstorm.city/api", "https://node.somenano.com/proxy")
+    DEFAULT_RPC_URLS = ("https://rainstorm.city/api", "https://nanoslo.0x.no/proxy")
     #: Seconds to wait for an RPC answer, and for a ``work_generate`` answer.
     RPC_TIMEOUT_S = 10
     WORK_TIMEOUT_S = 120

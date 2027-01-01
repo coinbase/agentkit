@@ -184,7 +184,7 @@ def test_default_endpoints_and_fallback(clean_env, monkeypatch):
     assert provider.get_balance() == Decimal("0.325586539664609129644855132177")
     assert [r["url"] for r in fake.requests] == [
         "https://rainstorm.city/api",
-        "https://node.somenano.com/proxy",
+        "https://nanoslo.0x.no/proxy",
     ]
 
 
