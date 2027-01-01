@@ -6,8 +6,8 @@ export const STALL_ROW_BASE_URL = "https://stall-row-production.up.railway.app";
 /**
  * The paid routes, and their prices in USDC per call on Base.
  */
-export const PRE_TRADE_GUARD_PATH = "/v1/pre-trade-guard";
-export const PRE_TRADE_GUARD_PRICE = "$0.005";
+export const PREFLIGHT_PATH = "/v1/preflight";
+export const PREFLIGHT_PRICE = "$0.005";
 export const COUNTERPARTY_REPORT_PATH = "/v1/counterparty-report";
 export const COUNTERPARTY_REPORT_PRICE = "$1.00";
 export const RECEIPT_VERIFY_PATH = "/v1/receipt-verify";

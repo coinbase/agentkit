@@ -6,7 +6,7 @@ import { EvmWalletProvider } from "../../wallet-providers";
 import { CounterpartyReportSchema, PreTradeGuardSchema, ReceiptVerifySchema } from "./schemas";
 import {
   fetchCounterpartyReport,
-  fetchPreTradeGuard,
+  fetchPreflight,
   fetchReceiptVerify,
   type PreTradeStackOptions,
 } from "./utils";
@@ -15,10 +15,12 @@ import {
  * PreTradeStackActionProvider gives an agent the pre-trade stack as
  * three native actions against StallRow, a live x402 service:
  *
- * - `pre_trade_guard` (POST /v1/pre-trade-guard, $0.005): screen a payTo
- *   BEFORE paying it — Verdict Index catalog history, an OFAC sanctions
- *   exact-match check, and the wallet's Base age/activity, combined
- *   into PROCEED / CAUTION / ABORT with itemized reasons.
+ * - `pre_trade_guard` (POST /v1/preflight, $0.005): preflight an
+ *   x402 endpoint or seller origin BEFORE paying it — the live 402
+ *   quote and liveness, a payTo flag screen, live catalogue
+ *   presence, and the delivery-proof summary, combined into
+ *   GO / CAUTION / AVOID with itemized reasons. (Preflight is the
+ *   successor to the retired /v1/pre-trade-guard route.)
  * - `counterparty_report` (POST /v1/counterparty-report, $1.00): the
  *   full multi-leg dossier on a seller before a larger commitment.
  * - `receipt_verify` (POST /v1/receipt-verify, $0.002): verify that a
@@ -57,30 +59,29 @@ export class PreTradeStackActionProvider extends ActionProvider<EvmWalletProvide
   }
 
   /**
-   * Screen a payTo before paying it.
+   * Preflight an x402 endpoint or seller origin before paying it.
    *
    * @param walletProvider - The agent's EVM wallet provider (pays $0.005).
-   * @param args - The payTo and optional amount/network/resource context.
-   * @returns A JSON string with the PROCEED / CAUTION / ABORT verdict,
-   * risk score, itemized reasons, and per-leg detail — or an error
+   * @param args - The preflight target (exactly one of url / origin).
+   * @returns A JSON string with the GO / CAUTION / AVOID verdict,
+   * itemized reasons, and the evidence behind it — or an error
    * message string.
    */
   @CreateAction({
     name: "pre_trade_guard",
     description: `
-This tool will screen a payTo address BEFORE you pay it.
-It calls StallRow's Pre-Trade Guard, a live x402 service, and pays $0.005 USDC on Base automatically
-from the agent wallet. It returns PROCEED / CAUTION / ABORT with a risk score and itemized reasons,
-from the payTo's catalog history (first seen, payTo rotations), an OFAC sanctions exact-match check,
-and the wallet's Base age and activity.
+This tool will preflight an x402 endpoint or seller origin BEFORE you pay it.
+It calls StallRow's Preflight, a live x402 service, and pays $0.005 USDC on Base automatically
+from the agent wallet. It returns GO / CAUTION / AVOID with itemized reasons, from the target's
+live 402 quote and liveness, a payTo flag screen, live catalogue presence (CDP Bazaar / PayAI /
+Settled), and the delivery-proof summary from StallRow's records. The only probe inside the
+check is unpaid.
 
-Inputs:
-- pay_to: The payTo address you are about to pay (0x...)
-- amount: Optional amount you are about to pay, in the asset's smallest units (e.g. 20000 for $0.02 USDC)
-- network: Optional network id (default eip155:8453, Base)
-- resource: Optional resource URL of the listing you are about to pay
+Inputs (name exactly one):
+- url: The x402 endpoint URL you are about to pay (https://...)
+- origin: The seller origin (scheme + host, https://...) to preflight instead of one endpoint
 
-Use this before paying a payTo you have never paid before.
+Use this before paying an endpoint or a seller you have never paid before.
 `,
     schema: PreTradeGuardSchema,
   })
@@ -90,10 +91,10 @@ Use this before paying a payTo you have never paid before.
   ): Promise<string> {
     try {
       const signer = walletProvider.toSigner();
-      const result = await fetchPreTradeGuard(signer, args, this.options);
+      const result = await fetchPreflight(signer, args, this.options);
       return JSON.stringify(result, null, 2);
     } catch (error) {
-      return `Error screening payTo: ${error}`;
+      return `Error preflighting target: ${error}`;
     }
   }
 

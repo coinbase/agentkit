@@ -17,28 +17,30 @@ const HttpsUrl = (message: string) =>
 
 /**
  * Input schema for the Pre-Trade Guard action — mirrors StallRow's real
- * request contract (POST /v1/pre-trade-guard):
+ * request contract (POST /v1/preflight, the successor to the retired
+ * /v1/pre-trade-guard route):
  *
- *   { "pay_to": "0x...", "amount"?, "network"?, "resource"? }
+ *   { "url": "https://..." }  or  { "origin": "https://..." }
  *
- * `pay_to` is required; the rest refine the screen when known.
+ * Exactly one target is named: a single endpoint URL, or a seller
+ * origin (scheme + host) to preflight as a whole.
  */
 export const PreTradeGuardSchema = z
   .object({
-    pay_to: EvmAddress.describe("The payTo address you are about to pay (0x...)"),
-    amount: z
-      .union([z.number(), z.string()])
+    url: HttpsUrl("url must be a full URL")
+      .optional()
+      .describe("The x402 endpoint URL you are about to pay (https://...)"),
+    origin: HttpsUrl("origin must be a full URL")
       .optional()
       .describe(
-        "Optional amount you are about to pay, in the asset's smallest units (e.g. 20000 for $0.02 USDC)",
+        "The seller origin (scheme + host, https://...) to preflight instead of one endpoint",
       ),
-    network: z.string().optional().describe("Optional network id (default eip155:8453, Base)"),
-    resource: HttpsUrl("resource must be a full URL")
-      .optional()
-      .describe("Optional resource URL of the listing you are about to pay"),
   })
   .strip()
-  .describe("Instructions for screening a payTo before paying it");
+  .refine(value => (value.url === undefined) !== (value.origin === undefined), {
+    message: "name exactly one target: url or origin",
+  })
+  .describe("Instructions for preflighting an x402 endpoint or seller origin before paying it");
 
 export type PreTradeGuardArgs = z.infer<typeof PreTradeGuardSchema>;
 
