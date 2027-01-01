@@ -1,0 +1,287 @@
+{
+ "verdict": "caution",
+ "reason": "upgrade authority not understood: 0xE30Dca3047B37dc7d88849dE4A4Dc07937ad5Ab3 is a contract SafeToCall cannot classify",
+ "checked_at_block": 26593259,
+ "evidence": [
+  {
+   "label": "address",
+   "what": "address",
+   "url": "https://etherscan.io/address/0xE30Dca3047B37dc7d88849dE4A4Dc07937ad5Ab3"
+  },
+  {
+   "label": "proxy implementation",
+   "what": "proxy implementation",
+   "url": "https://etherscan.io/address/0xaD417a02cD56e535703404DEd7C8c5BaFE088DEE"
+  },
+  {
+   "label": "authority (contract-unrecognized)",
+   "what": "authority (contract-unrecognized)",
+   "url": "https://etherscan.io/address/0xE30Dca3047B37dc7d88849dE4A4Dc07937ad5Ab3"
+  },
+  {
+   "label": "last code change (upgrade)",
+   "what": "last code change (upgrade)",
+   "url": "https://etherscan.io/tx/0x60cdf65cb68b7c7c77cf51b4e9db88132e2a850fe735f7c07d2eb4c659a6d018"
+  }
+ ],
+ "schema": "safetocall/v0.2",
+ "query": {
+  "chain_id": 1,
+  "chain": "ethereum",
+  "address": "0xE30Dca3047B37dc7d88849dE4A4Dc07937ad5Ab3",
+  "window_days": 7
+ },
+ "generated_at": "2026-12-09T14:35:31Z",
+ "account": {
+  "block": 26593259,
+  "nonce": 2,
+  "balance_wei": 5033000000000000000,
+  "type": "contract",
+  "code_size_bytes": 1129,
+  "code_hash": "0x91020e58a6f9a1cf4669b7f6e5a7d79ad93eccdc148fbb1d60466ee75d0c1d8b"
+ },
+ "proxy": {
+  "is_proxy": true,
+  "pattern": "eip1967",
+  "implementation": "0xaD417a02cD56e535703404DEd7C8c5BaFE088DEE",
+  "admin_slot_value": "0x1e4c534e7ce1FF5621Ea506D99b367D7d8EFbE3e",
+  "beacon": null,
+  "raw_slots": {
+   "impl": "0x000000000000000000000000ad417a02cd56e535703404ded7c8c5bafe088dee",
+   "admin": "0x0000000000000000000000001e4c534e7ce1ff5621ea506d99b367d7d8efbe3e"
+  },
+  "implementation_code_size_bytes": 15911,
+  "implementation_code_hash": "0x517c54b39d45687cb6edf5563e19f03867940f2ef2202cd98aacef2d902f727b"
+ },
+ "control": {
+  "owner": null,
+  "owner_reason": "owner() not implemented or returned zero",
+  "proxy_admin": {
+   "address": "0x1e4c534e7ce1FF5621Ea506D99b367D7d8EFbE3e",
+   "kind": "contract-with-owner",
+   "owner": {
+    "address": "0xE30Dca3047B37dc7d88849dE4A4Dc07937ad5Ab3",
+    "kind": "contract-unrecognized",
+    "note": "no owner()/Safe/timelock interface answered; authority may be role-based or custom"
+   }
+  },
+  "authority_leaves": [
+   {
+    "address": "0xE30Dca3047B37dc7d88849dE4A4Dc07937ad5Ab3",
+    "kind": "contract-unrecognized",
+    "via": [
+     "0x1e4c534e7ce1FF5621Ea506D99b367D7d8EFbE3e"
+    ]
+   }
+  ]
+ },
+ "code_history": {
+  "last_upgrade_event": {
+   "event": "Upgraded",
+   "block": 26455823,
+   "time": "2026-11-20T10:50:47Z",
+   "timestamp": 1795171847,
+   "tx": "0x60cdf65cb68b7c7c77cf51b4e9db88132e2a850fe735f7c07d2eb4c659a6d018",
+   "new_implementation": "0xaD417a02cD56e535703404DEd7C8c5BaFE088DEE"
+  },
+  "event_coverage": {
+   "full_history": true,
+   "source": "etherscan getLogs (all blocks)"
+  },
+  "creation": {
+   "block": 21788382,
+   "time": "2025-02-06T15:32:47Z",
+   "timestamp": 1738855967,
+   "tx": "0xa3d1fa107e6dc4ce67d92a5af74aa7dc34602c2a1d46727790819c1f974bed95",
+   "creator": "0x043da37f21c4c83b97b546724c75600c2d0c9e16",
+   "factory": "0xe86aacbc41e7971754e5aaf64a6911e44ffcf2f4",
+   "source": "etherscan getcontractcreation"
+  },
+  "last_code_change": {
+   "kind": "upgrade",
+   "block": 26455823,
+   "time": "2026-11-20T10:50:47Z",
+   "timestamp": 1795171847,
+   "tx": "0x60cdf65cb68b7c7c77cf51b4e9db88132e2a850fe735f7c07d2eb4c659a6d018"
+  },
+  "code_age_days": 19.16,
+  "code_newer_than_window": false,
+  "code_changed_last_24h": false,
+  "upgraded_last_7d": false
+ },
+ "source_verification": {
+  "address": {
+   "verified": true,
+   "name": "TransparentUpgradeableProxy",
+   "source": "etherscan"
+  },
+  "implementation": {
+   "verified": true,
+   "name": "ProtocolUpgradeHandler",
+   "source": "etherscan"
+  }
+ },
+ "hidden_paths": {
+  "method": "static bytecode scan + jump-following abstract stack (bounded); heuristic, no source needed",
+  "signals": [
+   {
+    "level": "info",
+    "id": "call_constant_target",
+    "targets": [
+     "0x303a465b659cbb0ab36ee643ea362c509eeb5213",
+     "0x8829ad80e425c646dab305381ff105169feece56",
+     "0xbed1eb542f9a5aa6419ff3deb921a372681111f6",
+     "0xd7f9f54194c633f36ccd5f3da84ad4a1c38cb2cb",
+     "0xdd5cb8b9037357b4cd37391a073798f8aab61076"
+    ],
+    "text": "implementation code calls hard-coded outside contract(s) 0x303a465b659cbb0ab36ee643ea362c509eeb5213, 0x8829ad80e425c646dab305381ff105169feece56, 0xbed1eb542f9a5aa6419ff3deb921a372681111f6"
+   }
+  ],
+  "address": {
+   "code": "address",
+   "opcodes": {
+    "DELEGATECALL": 2
+   },
+   "calls_to_storage_held_address": {
+    "DELEGATECALL": 1
+   },
+   "call_targets": {
+    "DELEGATECALL": [
+     "storage:0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
+    ]
+   },
+   "call_target_analysis_complete": true
+  },
+  "implementation": {
+   "code": "implementation",
+   "opcodes": {
+    "TIMESTAMP": 11
+   },
+   "calls_to_storage_held_address": {},
+   "call_targets": {
+    "CALL": [
+     "0x303a465b659cbb0ab36ee643ea362c509eeb5213",
+     "0x8829ad80e425c646dab305381ff105169feece56",
+     "0xbed1eb542f9a5aa6419ff3deb921a372681111f6",
+     "0xd7f9f54194c633f36ccd5f3da84ad4a1c38cb2cb",
+     "0xdd5cb8b9037357b4cd37391a073798f8aab61076",
+     "computed-constant"
+    ],
+    "STATICCALL": [
+     "0x303a465b659cbb0ab36ee643ea362c509eeb5213"
+    ]
+   },
+   "call_target_analysis_complete": true,
+   "transfer_path": {
+    "targets": {
+     "CALL": [
+      "0x303a465b659cbb0ab36ee643ea362c509eeb5213",
+      "0x8829ad80e425c646dab305381ff105169feece56",
+      "0xbed1eb542f9a5aa6419ff3deb921a372681111f6",
+      "0xd7f9f54194c633f36ccd5f3da84ad4a1c38cb2cb",
+      "0xdd5cb8b9037357b4cd37391a073798f8aab61076",
+      "computed-constant"
+     ],
+     "STATICCALL": [
+      "0x303a465b659cbb0ab36ee643ea362c509eeb5213"
+     ]
+    },
+    "env_reads": [],
+    "complete": true
+   }
+  },
+  "admin_functions": {
+   "pause": [
+    "unpause()",
+    "pause()"
+   ]
+  }
+ },
+ "token": null,
+ "chain_part_build_ms": 2513,
+ "pending_changes": {
+  "source": "SafeToCall pre-live timelock radar (local)",
+  "radar_generated_utc": "2026-12-09 06:00",
+  "radar_covers_chain": true,
+  "coverage_note": "radar scans OZ/Compound/DSPause/governor timelocks that control assets in its watch scope on chains 1,42161,8453,10,137,56 (last 30 days of queue events); an empty list means 'none seen by the radar', not 'none exist'",
+  "operations": [],
+  "other_queued_calls_to_this_address": [],
+  "other_queued_calls_note": "queued calls that only move value through this contract (e.g. a timelock calling transfer/approve on a token) - they do not change this contract and do not affect the verdict",
+  "recently_executed_matched": []
+ },
+ "monitoring": {
+  "monitored": true,
+  "source": "SafeToCall watch list (local)",
+  "watched_reads": 2,
+  "watched_read_kinds": [
+   "storage-slot",
+   "view-call"
+  ],
+  "last_checked_at": "2026-12-09T13:50:05Z",
+  "reads_changed_since_baseline": 2,
+  "last_trigger_event": {
+   "block": 26592537,
+   "timestamp": 1796818199,
+   "time": "2026-12-09T12:09:59Z",
+   "tx": null,
+   "txs_in_block_from_address": [
+    "0x41cfb1d83fa97589d29b747735ffbdfe6ea863361836a68adad99436c9c6d8d3",
+    "0x676dacfda740984b984e22512ecb044aa42ee5a46a61204003510376d1c02a32",
+    "0x2a147964eab82ecf9d454431fe20080f8cb55f6b1cda461f640ddbbe0d3f9b34"
+   ],
+   "value_before": null,
+   "value_after": null
+  }
+ },
+ "sources": [
+  "SafeToCall pre-live radar",
+  "SafeToCall watch list",
+  "etherscan",
+  "etherscan getLogs (all blocks)",
+  "etherscan getcontractcreation",
+  "public RPC ethereum-rpc.publicnode.com"
+ ],
+ "flags": {
+  "is_contract": true,
+  "unverified_source": false,
+  "upgraded_last_7d": false,
+  "admin_is_eoa": false,
+  "change_pending_48h": false,
+  "change_pending_any": false,
+  "watched_read_changed_last_7d": true
+ },
+ "verdict_signals": [
+  "upgrade authority not understood: 0xE30Dca3047B37dc7d88849dE4A4Dc07937ad5Ab3 is a contract SafeToCall cannot classify",
+  "a watched value on this contract changed in the last 7 days"
+ ],
+ "unknowns": [],
+ "not_checked": [
+  "business logic / economic bugs in the code (this is not an audit)",
+  "role-based permissions (AccessControl roles, custom modifiers) are not enumerated; only owner()/admin/Safe/timelock interfaces",
+  "security of the keys behind the authority (multisig signers, deployer keys, off-chain infrastructure)",
+  "contracts this contract calls (dependencies, oracles, external hooks) are not checked recursively",
+  "front-end / phishing / approval risks of the transaction you are about to send",
+  "timelock: that execute() really honours the reported delay is inferred from the interface, not proven (only the delay setter is simulated)",
+  "queued changes outside the radar's watch scope (radar covers OZ/Compound/DSPause/governor timelocks of watched assets on chains 1,42161,8453,10,137,56)",
+  "token checks (not an ERC-20, or not detected as one)",
+  "hidden paths are found by a bytecode heuristic per basic block; calls through internal functions can be missed"
+ ],
+ "disclaimer": "Automated facts from public chain data and SafeToCall's own watch data. Not an audit, not financial advice. SafeToCall never says 'safe': 'no_flags_found' means no warning signal was found in the checks that ran; see not_checked for what was not looked at.",
+ "cache": {
+  "hit": false,
+  "age_seconds": 0,
+  "chain_data_as_of": "2026-12-09T14:35:31Z"
+ },
+ "latency_ms": 2514.3,
+ "billing": {
+  "tier": "internal",
+  "note": "own ACP provider / remote MCP; not charged"
+ },
+ "signature": {
+  "scheme": "EIP-191 personal_sign",
+  "signer": "0xeF7c10Ee31CAe1E1DFCa1bC26C1A0F599FdBaCe8",
+  "message": "{\"address\":\"0xE30Dca3047B37dc7d88849dE4A4Dc07937ad5Ab3\",\"block\":26593259,\"chain_id\":1,\"response_sha256\":\"0xafc03a4dd697100a2d376b490e3dfbcd5ea85eeaeacc87839d3180235b8e96a0\",\"schema\":\"safetocall/v0.2\",\"service\":\"SafeToCall\",\"signed_at\":\"2026-12-09T14:35:33Z\",\"verdict\":\"caution\"}",
+  "signature": "0x6fe0053070994dae4ff6987d729254319ff5b3730e22826293ce0a9424fe2778161945933ca1835c25ed1fafc701b7f7334c37a6f4f6741d607e4035c25928391c",
+  "verify": "GET /v1/verify?message=<message>&signature=<signature> or POST /v1/verify with the whole answer"
+ }
+}

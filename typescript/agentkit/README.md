@@ -555,6 +555,15 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>SafeToCall</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>check_contract_before_send</code></td>
+    <td width="768">Checks an EVM contract (read-only): recent code changes such as proxy upgrades, queued timelock changes and their ETA, and who can change the contract. Returns no_flags_found / caution / stop with reason, evidence links and what was not checked. Paid per call over x402 or via a daily free tier.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Superfluid</strong></summary>
 <table width="100%">
 <tr>
