@@ -12,6 +12,9 @@ export const ASI_DEFAULT_REVERSE_REGISTRAR = "0xBEa7cD170314A6a22FEda3547cE8FE9C
 /** Public mainnet RPC used for reads when the wallet is not on Ethereum mainnet. */
 export const DEFAULT_MAINNET_RPC_URL = "https://ethereum-rpc.publicnode.com";
 
+/** Timeout for each request to the mainnet RPC, in milliseconds. */
+export const MAINNET_RPC_TIMEOUT_MS = 10_000;
+
 /** ENSIP-19 all-EVM default coin type: one address record for every EVM chain. */
 export const COIN_TYPE_DEFAULT_EVM = 0x80000000n;
 

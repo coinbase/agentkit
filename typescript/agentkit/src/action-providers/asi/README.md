@@ -24,7 +24,7 @@ asi/
 
 ## Network Support
 
-Reads (resolve, get and check) work from any EVM network. They read Ethereum mainnet through the wallet when the wallet is on mainnet, and otherwise through a public RPC. You can set your own RPC with `asiActionProvider({ mainnetRpcUrl })`. Writes (register and set primary) require the wallet to be on `ethereum-mainnet`.
+Reads (resolve, get and check) work from any EVM network. They read Ethereum mainnet through the wallet when the wallet is on mainnet, and otherwise through a public RPC. You can set your own RPC with `asiActionProvider({ mainnetRpcUrl })`; it must be an `https://` URL, and redirects are refused. Writes (register and set primary) require the wallet to be on `ethereum-mainnet`.
 
 ## How Resolution Works
 

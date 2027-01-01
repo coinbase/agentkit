@@ -1,4 +1,4 @@
-import { createPublicClient, decodeFunctionData, toCoinType } from "viem";
+import { createPublicClient, decodeFunctionData, http, toCoinType } from "viem";
 import { asiActionProvider, asiCoinType, normalizeAsiName } from "./asiActionProvider";
 import {
   ASI_CONTROLLER_ABI,
@@ -8,6 +8,8 @@ import {
   ASI_REVERSE_REGISTRAR_ABI,
   ASI_UNIVERSAL_RESOLVER,
   COIN_TYPE_DEFAULT_EVM,
+  DEFAULT_MAINNET_RPC_URL,
+  MAINNET_RPC_TIMEOUT_MS,
   SECONDS_PER_YEAR,
 } from "./constants";
 import { CheckAsiNameSchema, RegisterAsiNameSchema, ResolveAsiNameSchema } from "./schemas";
@@ -16,6 +18,7 @@ import { EvmWalletProvider } from "../../wallet-providers";
 jest.mock("viem", () => ({
   ...jest.requireActual("viem"),
   createPublicClient: jest.fn(),
+  http: jest.fn(),
 }));
 
 const WALLET = "0x0104c88Ea4f55c26df89F5cd3eC62F3C8288D69b";
@@ -74,6 +77,41 @@ describe("asi action provider", () => {
       expect(provider.supportsNetwork({ protocolFamily: "svm", networkId: "solana-mainnet" })).toBe(
         false,
       );
+    });
+  });
+
+  describe("mainnet RPC", () => {
+    it("accepts only https URLs, and keeps the URL out of the error", () => {
+      expect(() => asiActionProvider({ mainnetRpcUrl: "https://rpc.example/key" })).not.toThrow();
+      for (const mainnetRpcUrl of [
+        "http://rpc.example/secret",
+        "http://169.254.169.254/secret",
+        "file:///secret",
+        "ws://rpc.example/secret",
+        "rpc.example/secret",
+        "",
+      ]) {
+        expect(() => asiActionProvider({ mainnetRpcUrl })).toThrow(
+          /^asiActionProvider: mainnetRpcUrl must be a valid https:\/\/ URL\.$/,
+        );
+      }
+    });
+
+    it.each([
+      ["the default RPC", undefined, DEFAULT_MAINNET_RPC_URL],
+      ["a configured RPC", "https://rpc.example/key", "https://rpc.example/key"],
+    ])("sets a timeout and refuses redirects on %s", async (_, mainnetRpcUrl, expected) => {
+      (http as jest.Mock).mockClear();
+      wallet.getNetwork.mockReturnValue(base);
+      client.getEnsAddress.mockResolvedValue(WALLET);
+      await asiActionProvider({ mainnetRpcUrl }).resolveName(wallet, {
+        name: "x402",
+        chainId: null,
+      });
+      expect(http).toHaveBeenCalledWith(expected, {
+        timeout: MAINNET_RPC_TIMEOUT_MS,
+        fetchOptions: { redirect: "error" },
+      });
     });
   });
 

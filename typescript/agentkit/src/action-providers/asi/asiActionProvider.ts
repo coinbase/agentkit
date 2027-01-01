@@ -30,6 +30,7 @@ import {
   COIN_TYPE_DEFAULT_EVM,
   DEFAULT_MAINNET_RPC_URL,
   ETH_PRICE_BUFFER_PERCENT,
+  MAINNET_RPC_TIMEOUT_MS,
   SECONDS_PER_YEAR,
 } from "./constants";
 import {
@@ -46,7 +47,7 @@ import {
 export interface AsiActionProviderConfig {
   /**
    * Ethereum mainnet RPC used for reads when the wallet is on another network.
-   * Defaults to a public endpoint.
+   * Must be an https:// URL. Defaults to a public endpoint.
    */
   mainnetRpcUrl?: string;
   /**
@@ -84,6 +85,25 @@ export function normalizeAsiName(input: string): string {
 }
 
 /**
+ * Checks that an RPC URL uses https. The URL is left out of the error, since it may hold an API key.
+ *
+ * @param url - The RPC URL from the provider's configuration.
+ * @returns The same URL.
+ */
+function requireHttpsUrl(url: string): string {
+  let protocol: string | undefined;
+  try {
+    protocol = new URL(url).protocol;
+  } catch {
+    // Not a URL: refused below.
+  }
+  if (protocol !== "https:") {
+    throw new Error("asiActionProvider: mainnetRpcUrl must be a valid https:// URL.");
+  }
+  return url;
+}
+
+/**
  * Coin type for an EVM chain: 60 on Ethereum, ENSIP-11 (0x80000000 | chainId) elsewhere.
  *
  * @param chainId - The EVM chain id.
@@ -108,7 +128,7 @@ export class AsiActionProvider extends ActionProvider<EvmWalletProvider> {
    */
   constructor(config: AsiActionProviderConfig = {}) {
     super("asi", []);
-    this.mainnetRpcUrl = config.mainnetRpcUrl ?? DEFAULT_MAINNET_RPC_URL;
+    this.mainnetRpcUrl = requireHttpsUrl(config.mainnetRpcUrl ?? DEFAULT_MAINNET_RPC_URL);
     this.pollIntervalMs = config.pollIntervalMs ?? 5_000;
   }
 
@@ -435,7 +455,10 @@ Ethereum mainnet (network "ethereum-mainnet").
     if (this.walletChainId(wallet) === 1) return wallet.getPublicClient();
     return createPublicClient({
       chain: mainnet,
-      transport: http(this.mainnetRpcUrl),
+      transport: http(this.mainnetRpcUrl, {
+        timeout: MAINNET_RPC_TIMEOUT_MS,
+        fetchOptions: { redirect: "error" },
+      }),
     }) as PublicClient;
   }
 
