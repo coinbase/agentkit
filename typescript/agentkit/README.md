@@ -647,6 +647,35 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Valid8</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>valid8_precheck_counterparty</code></td>
+    <td width="768">Asks Valid8 for a pre-settlement counterparty decision for an https merchant endpoint and a Base payment recipient. The Valid8 endpoint is paid per call over x402, and this action never pays.</td>
+</tr>
+<tr>
+    <td width="200"><code>valid8_authorize_intent</code></td>
+    <td width="768">Asks Valid8 to authorize a payment intent and returns a signed Ed25519 liability artifact with an ALLOW, HOLD, or DENY decision when the paid call returns a result. The Valid8 endpoint is paid per call over x402, and this action never pays.</td>
+</tr>
+<tr>
+    <td width="200"><code>valid8_verify_proof</code></td>
+    <td width="768">Verifies a Valid8 signed liability artifact, an EIP-712 ClearancePass, or a valid8.quorum.v1 witness bundle locally in the agent process. Liability artifact Ed25519 signatures are checked with public keys fetched over HTTPS from <code>https://quicksilveralgo.com/.well-known/jwks.json</code>, quorum signatures with witness keys from <code>https://quicksilveralgo.com/api/network/witnesses</code>, and ClearancePass signatures against <code>https://quicksilveralgo.com/.well-known/valid8-signers.json</code>. The proof itself is not sent to Valid8. Because the public keys are fetched, this action makes a free read-only network request. All Valid8 actions return a defined set of fields. A valid signature on a HOLD or DENY decision is not an approval to pay.</td>
+</tr>
+<tr>
+    <td width="200"><code>valid8_list_witnesses</code></td>
+    <td width="768">Reads the live Valid8 witness directory for valid8.quorum.v1, including the live threshold and active witness public keys. This action is free.</td>
+</tr>
+<tr>
+    <td width="200"><code>valid8_get_quorum_bundle</code></td>
+    <td width="768">Reads a valid8.quorum.v1 witness bundle by decision id. This action is free.</td>
+</tr>
+<tr>
+    <td width="200"><code>valid8_get_signing_keys</code></td>
+    <td width="768">Reads the Valid8 Ed25519 public signing keys and the published clearance intent-binding policy. This action is free.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Vaultsfyi</strong></summary>
 <table width="100%">
 <tr>
