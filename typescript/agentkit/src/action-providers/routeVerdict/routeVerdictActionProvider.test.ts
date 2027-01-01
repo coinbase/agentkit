@@ -17,74 +17,68 @@ import { RouteVerdictSchema } from "./schemas";
 // The production 402 challenge for POST /v1/check (bazaar discovery
 // extension trimmed; the payment requirement is byte-identical).
 const CHALLENGE = {
-  "x402Version": 2,
-  "error": "Payment required",
-  "resource": {
-    "url": "https://route-verdict-production.up.railway.app/v1/check",
-    "description": "Send any x402 resource URL, get a trust verdict on the endpoint itself. Returns TRUSTED / CAUTION / AVOID with a 0-100 score from an observation-only live probe (never pays the target): payment terms, Bazaar discovery-schema quality, CDP Bazaar and PayAI catalog presence, plus a diff against the previous check. Use this when an agent is about to pay an unfamiliar x402 endpoint and needs to know it is alive, honestly described, and unchanged first.",
-    "mimeType": "application/json",
-    "serviceName": "route-verdict",
-    "tags": [
-      "x402",
-      "trust",
-      "liveness",
-      "monitoring",
-      "verification",
-      "agents"
-    ]
+  x402Version: 2,
+  error: "Payment required",
+  resource: {
+    url: "https://route-verdict-production.up.railway.app/v1/check",
+    description:
+      "Send any x402 resource URL, get a trust verdict on the endpoint itself. Returns TRUSTED / CAUTION / AVOID with a 0-100 score from an observation-only live probe (never pays the target): payment terms, Bazaar discovery-schema quality, CDP Bazaar and PayAI catalog presence, plus a diff against the previous check. Use this when an agent is about to pay an unfamiliar x402 endpoint and needs to know it is alive, honestly described, and unchanged first.",
+    mimeType: "application/json",
+    serviceName: "route-verdict",
+    tags: ["x402", "trust", "liveness", "monitoring", "verification", "agents"],
   },
-  "accepts": [
+  accepts: [
     {
-      "scheme": "exact",
-      "network": "eip155:8453",
-      "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-      "amount": "50000",
-      "payTo": "0x097f9685D1e0752bF8B02d61E5Ce9be7eA0FBA7F",
-      "maxTimeoutSeconds": 300,
-      "extra": {
-        "name": "USD Coin",
-        "version": "2"
-      }
-    }
-  ]
+      scheme: "exact",
+      network: "eip155:8453",
+      asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      amount: "50000",
+      payTo: "0xb33552AD6a8Db13Da464674C40b90A82f80C79D5",
+      maxTimeoutSeconds: 300,
+      extra: {
+        name: "USD Coin",
+        version: "2",
+      },
+    },
+  ],
 };
 
 // An example response in the service's documented shape.
 const RESULT = {
-  "resource_url": "https://token-verdict-production.up.railway.app/v1/verdict",
-  "verdict": "TRUSTED",
-  "score": 92,
-  "reasons": [
+  resource_url: "https://token-verdict-production.up.railway.app/v1/verdict",
+  verdict: "TRUSTED",
+  score: 92,
+  reasons: [
     "Endpoint is live and answers with a parseable x402 challenge.",
-    "Bazaar discovery schema is fully typed with a real example."
+    "Bazaar discovery schema is fully typed with a real example.",
   ],
-  "liveness": {
-    "alive": true,
-    "http_status": 402,
-    "latency_ms": 210,
-    "parses_as_x402": true
+  liveness: {
+    alive: true,
+    http_status: 402,
+    latency_ms: 210,
+    parses_as_x402: true,
   },
-  "terms": {
-    "price": "$0.02",
-    "network": "eip155:8453",
-    "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-    "payTo": "0x097f9685D1e0752bF8B02d61E5Ce9be7eA0FBA7F"
+  terms: {
+    price: "$0.02",
+    network: "eip155:8453",
+    asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    payTo: "0xb33552AD6a8Db13Da464674C40b90A82f80C79D5",
   },
-  "schema_quality": {
-    "score": 100,
-    "deductions": []
+  schema_quality: {
+    score: 100,
+    deductions: [],
   },
-  "catalog": {
-    "cdp_bazaar": true,
-    "payai": true
+  catalog: {
+    cdp_bazaar: true,
+    payai: true,
   },
-  "diff": {
-    "changed": false,
-    "note": "no prior check on record"
-  }
+  diff: {
+    changed: false,
+    note: "no prior check on record",
+  },
 };
 
-const PAY_TO = "0x097f9685D1e0752bF8B02d61E5Ce9be7eA0FBA7F";
+const PAY_TO = "0xb33552AD6a8Db13Da464674C40b90A82f80C79D5";
 const USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 
 const b64 = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64");
@@ -94,6 +88,16 @@ interface RecordedCall {
   headers: Headers;
 }
 
+/**
+ * Builds a stub fetch that replays a 402 challenge on the first call
+ * and the example result on the second, recording every call.
+ *
+ * @param account - The test account the payment will be made from
+ * @param account.address - The test account's address
+ * @param payload - The result payload returned on the paid call
+ * @param challenge - The 402 challenge to replay (default: production)
+ * @returns The recorded calls and the stub fetch implementation
+ */
 function mockFetch(account: { address: string }, payload: unknown, challenge: unknown = CHALLENGE) {
   const calls: RecordedCall[] = [];
   const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -124,6 +128,12 @@ function mockFetch(account: { address: string }, payload: unknown, challenge: un
   return { calls, fetchImpl: fetchImpl as unknown as typeof fetch };
 }
 
+/**
+ * Builds a minimal fake EvmWalletProvider whose signer is the test account.
+ *
+ * @param account - The test account to sign with
+ * @returns A fake wallet provider cast to EvmWalletProvider
+ */
 function fakeWalletProvider(account: ReturnType<typeof privateKeyToAccount>) {
   return {
     getName: () => "provider-test-wallet",
@@ -137,7 +147,20 @@ function fakeWalletProvider(account: ReturnType<typeof privateKeyToAccount>) {
   } as unknown as EvmWalletProvider;
 }
 
-async function expectSignedPayment(calls: RecordedCall[], account: { address: string }, amount: string) {
+/**
+ * Asserts the second recorded call carries a genuine EIP-3009 payment
+ * authorization from the test account for the expected amount.
+ *
+ * @param calls - The recorded fetch calls
+ * @param account - The test account the payment was made from
+ * @param account.address - The test account's address
+ * @param amount - The expected payment amount in atomic USDC units
+ */
+async function expectSignedPayment(
+  calls: RecordedCall[],
+  account: { address: string },
+  amount: string,
+) {
   expect(calls).toHaveLength(2);
   expect(calls[0].headers.get("payment-signature")).toBeNull();
   const header = calls[1].headers.get("payment-signature");
@@ -189,9 +212,13 @@ describe("RouteVerdictActionProvider", () => {
   it("supports Base EVM only", () => {
     const provider = routeVerdictActionProvider();
     expect(provider.supportsNetwork({ protocolFamily: "evm", chainId: "8453" })).toBe(true);
-    expect(provider.supportsNetwork({ protocolFamily: "evm", networkId: "base-mainnet" })).toBe(true);
+    expect(provider.supportsNetwork({ protocolFamily: "evm", networkId: "base-mainnet" })).toBe(
+      true,
+    );
     expect(provider.supportsNetwork({ protocolFamily: "evm", chainId: "1" })).toBe(false);
-    expect(provider.supportsNetwork({ protocolFamily: "svm", networkId: "solana-mainnet" })).toBe(false);
+    expect(provider.supportsNetwork({ protocolFamily: "svm", networkId: "solana-mainnet" })).toBe(
+      false,
+    );
   });
 
   it("pays the real 402 challenge (EIP-3009) and returns the verdict", async () => {
@@ -219,6 +246,36 @@ describe("RouteVerdictActionProvider", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("refuses to pay a challenge naming a different payTo", async () => {
+    const account = privateKeyToAccount(generatePrivateKey());
+    const redirected = {
+      ...CHALLENGE,
+      accepts: [{ ...CHALLENGE.accepts[0], payTo: "0x000000000000000000000000000000000000dEaD" }],
+    };
+    const { calls, fetchImpl } = mockFetch(account, RESULT, redirected);
+    const provider = routeVerdictActionProvider({ fetchImpl });
+    const [action] = provider.getActions(fakeWalletProvider(account));
+
+    const output = await action.invoke({ resource_url: RESULT.resource_url });
+    expect(output).toContain("Error getting route verdict");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("refuses a non-https base URL before any request is made", async () => {
+    const account = privateKeyToAccount(generatePrivateKey());
+    const { calls, fetchImpl } = mockFetch(account, RESULT);
+    const provider = routeVerdictActionProvider({
+      fetchImpl,
+      baseUrl: "http://route-verdict-production.up.railway.app",
+    });
+    const [action] = provider.getActions(fakeWalletProvider(account));
+
+    const output = await action.invoke({ resource_url: RESULT.resource_url });
+    expect(output).toContain("Error getting route verdict");
+    expect(output).toContain("https://");
+    expect(calls).toHaveLength(0);
+  });
+
   it("surfaces upstream errors as an error string, not a throw", async () => {
     const account = privateKeyToAccount(generatePrivateKey());
     const failingFetch = (async () =>
@@ -243,5 +300,12 @@ describe("RouteVerdictSchema (mirrors POST /v1/check)", () => {
   it("rejects non-URLs and a missing resource_url", () => {
     expect(() => RouteVerdictSchema.parse({ resource_url: "not a url" })).toThrow();
     expect(() => RouteVerdictSchema.parse({})).toThrow();
+  });
+
+  it("rejects non-https resource URLs", () => {
+    expect(() =>
+      RouteVerdictSchema.parse({ resource_url: "http://example.com/v1/paid" }),
+    ).toThrow();
+    expect(() => RouteVerdictSchema.parse({ resource_url: "file:///etc/passwd" })).toThrow();
   });
 });

@@ -23,7 +23,7 @@ import { fetchRouteVerdict, type RouteVerdictOptions } from "./utils";
  * action for a single service — the service's real request/response
  * contract as a Zod schema, the verdict parsed into a form the agent
  * can reason over directly, and a spend guard pinned to the known
- * price. Builders who prefer the generic route can already reach this
+ * price and the service's known payTo. Builders who prefer the generic route can already reach this
  * endpoint through the `x402` provider today.
  *
  * Usage:

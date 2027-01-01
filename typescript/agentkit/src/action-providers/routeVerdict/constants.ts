@@ -20,6 +20,13 @@ export const BASE_NETWORK = "eip155:8453" as const;
 export const BASE_USDC_ADDRESS = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 
 /**
+ * The only recipient RouteVerdict payments may go to. The spend guard
+ * pins this address: a challenge naming any other payTo is refused
+ * before anything is signed.
+ */
+export const ROUTE_VERDICT_PAY_TO = "0xb33552AD6a8Db13Da464674C40b90A82f80C79D5";
+
+/**
  * USDC has 6 decimals; the spend guard converts dollar amounts to
  * atomic units with this.
  */
