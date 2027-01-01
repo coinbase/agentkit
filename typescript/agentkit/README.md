@@ -164,6 +164,8 @@ const agent = createAgent({
 
 ## Action Providers
 
+> **Third-party integrations:** Coinbase does not endorse or certify a third-party action provider or the services it uses by including it in AgentKit. Before enabling one, review who operates it, which data leaves your application, what it can do with your wallet, and what fees you may incur.
+
 <details>
 <summary><strong>Across</strong></summary>
 <table width="100%">
