@@ -1,5 +1,49 @@
 # AgentKit Changelog
 
+## 0.12.0
+
+### Minor Changes
+
+- [#1432](https://github.com/coinbase/agentkit/pull/1432) [`455a6c5`](https://github.com/coinbase/agentkit/commit/455a6c5a29375de290da0f3b440119ec7f511440) Thanks [@CarsonRoscoe](https://github.com/CarsonRoscoe)! - Removed local filesystem reads from the flaunch and zora action providers. The `image` parameter previously treated any non-URL string as a local file path, read it off the agent host, and uploaded the contents to a third-party IPFS pinning service. It now accepts only remote URLs (`http(s)://` for flaunch, `https://` or `ipfs://` for zora) or a `data:` URI. To publish a local file, read it yourself and pass a data URI: `` image: `data:image/png;base64,${fs.readFileSync(path, "base64")}` ``
+
+### Patch Changes
+
+- [#1762](https://github.com/coinbase/agentkit/pull/1762) [`2d2e67d`](https://github.com/coinbase/agentkit/commit/2d2e67ddecce42e33d9bbd3681380eaa0ffd6eca) Thanks [@kamalbuilds](https://github.com/kamalbuilds)! - Fixed `query_streams` reading the Base mainnet subgraph on Base Sepolia, and returning an empty list instead of an error when the subgraph request failed.
+
+- [#1694](https://github.com/coinbase/agentkit/pull/1694) [`47753f2`](https://github.com/coinbase/agentkit/commit/47753f278ab6addda2c5bb4b127b7c9aa3130268) Thanks [@gshost1](https://github.com/gshost1)! - Fixed the Compound `borrow` and `repay` actions accepting an asset that is not the market's base asset. `repay` with `weth` supplied WETH as collateral and reported "Repaid" while the USDC debt stayed open, and `borrow` with `weth` borrowed USDC. Both actions now return an error before any approval or transaction.
+
+- [#1535](https://github.com/coinbase/agentkit/pull/1535) [`c2282bd`](https://github.com/coinbase/agentkit/commit/c2282bdef1e1d818b5588df4e09118ee4817a439) Thanks [@selimaytac](https://github.com/selimaytac)! - Fixed ERC-20 actions (`get_balance`, `transfer`, `approve`, `get_allowance`) failing with "Could not fetch token details" on chains whose viem definition has no `multicall3` address, such as a local Anvil (`foundry`) or custom chains. Token details are now read with plain contract calls when multicall is not available.
+
+- [#1579](https://github.com/coinbase/agentkit/pull/1579) [`c46dd07`](https://github.com/coinbase/agentkit/commit/c46dd07595dd290bb679edd22b75fe369d5ea055) Thanks [@sebxt](https://github.com/sebxt)! - Fixed Moonwell `redeem` failing on Base Sepolia and using 18 instead of 8 decimals for cbBTC, and added cbBTC support to Moonwell `mint`
+
+- [#1644](https://github.com/coinbase/agentkit/pull/1644) [`d63835e`](https://github.com/coinbase/agentkit/commit/d63835ec1f2e8190501cdbcdfaf57c05d33e3296) Thanks [@Timothymycompc](https://github.com/Timothymycompc)! - Added a simulation check to the Jupiter swap action: it now refuses to sign a swap transaction that would fail, give up more than the quoted input amount, or deliver less than the quote's minimum output to the wallet.
+
+- [#1759](https://github.com/coinbase/agentkit/pull/1759) [`4ed0a78`](https://github.com/coinbase/agentkit/commit/4ed0a785c344af909892a19b4b85ccf67c75b2b4) Thanks [@kamalbuilds](https://github.com/kamalbuilds)! - Fixed `wrap_superfluid_token` wrapping the wrong amount for underlying tokens without 18 decimals (e.g. USDC) by passing `upgrade` an 18-decimal amount.
+
+- [#1761](https://github.com/coinbase/agentkit/pull/1761) [`0da1d61`](https://github.com/coinbase/agentkit/commit/0da1d61fd90e0d7b0ffaa89275715e3b45973981) Thanks [@kamalbuilds](https://github.com/kamalbuilds)! - Fixed the OpenSea listing link returned by `list_nft` on mainnet networks (`https://.opensea.io` is now `https://opensea.io`).
+
+- [#1676](https://github.com/coinbase/agentkit/pull/1676) [`6541a05`](https://github.com/coinbase/agentkit/commit/6541a0593b6f8d399b8f79519d34aa0d9a8654cc) Thanks [@burrows99](https://github.com/burrows99)! - Fixed the Pyth `fetch_price_feed` action crashing with "Cannot read properties of undefined (reading 'toLowerCase')" now that Hermes no longer returns `attributes.base`, by falling back to the base asset in the feed symbol
+
+- [#1760](https://github.com/coinbase/agentkit/pull/1760) [`7a94eae`](https://github.com/coinbase/agentkit/commit/7a94eae90edd8a12ffac8a38537487974efa7175) Thanks [@kamalbuilds](https://github.com/kamalbuilds)! - Fixed `execute_swap_on_0x` ignoring insufficient sell token balance: it now reads `issues.balance` from the 0x response and stops before sending the approval transaction.
+
+- [#1408](https://github.com/coinbase/agentkit/pull/1408) [`f2f3e8c`](https://github.com/coinbase/agentkit/commit/f2f3e8c11a91d56a17979a229a172ba6e61a85c2) Thanks [@shlee-lab](https://github.com/shlee-lab)! - Fixed a crash on wallet provider initialization when the analytics request fails
+
+- [#1480](https://github.com/coinbase/agentkit/pull/1480) [`2e6dbaf`](https://github.com/coinbase/agentkit/commit/2e6dbaf725b9ec5f3b53003278100b0e655c214d) Thanks [@CarsonRoscoe](https://github.com/CarsonRoscoe)! - Sanitized onchain token names/symbols (erc20, cdp, zeroX, flaunch, compound) before including them in agent tool output. This metadata is fully attacker-controlled by whoever deploys the contract, and was previously passed through unmodified into text returned to the agent, allowing a malicious token to attempt indirect prompt injection. Names and symbols are now stripped of control, zero-width, and other non-printable characters, and truncated to 50 characters.
+
+- [#1556](https://github.com/coinbase/agentkit/pull/1556) [`79db60b`](https://github.com/coinbase/agentkit/commit/79db60b0ca6080d1daf98b18a2cb6f4a61077fe4) Thanks [@AgenticFinanceGraph](https://github.com/AgenticFinanceGraph)! - ERC-20 `transfer` and `approve` no longer answer "Error" when the transaction was sent and only the receipt lookup failed. They return the transaction hash, say the transaction was sent but is not confirmed yet, and tell the agent not to send it again, so a flaky RPC no longer leads to a duplicate payment. A transaction that was mined but failed (for example a paused or blacklisting token) is now reported as failed, with its hash, instead of "Transferred" or "Approved". This covers both receipt vocabularies the wallet providers return: viem transaction receipts ("success" / "reverted") and CDP smart-wallet user operations ("complete" / "failed"). Only a status that says the transaction succeeded is reported as done; any other status is reported as sent but not confirmed. Reported in #1558 by @0xLittleDream.
+
+- [#1563](https://github.com/coinbase/agentkit/pull/1563) [`8d545cc`](https://github.com/coinbase/agentkit/commit/8d545cc5cc744a7d8c1e44ded432f2cc5163ec63) Thanks [@AgenticFinanceGraph](https://github.com/AgenticFinanceGraph)! - Reported a smart wallet user operation as failed when the EntryPoint marked it unsuccessful. `CdpSmartWalletProvider.waitForTransactionReceipt` returned `status: "complete"` whenever the bundle transaction was mined, including when the operation's own call reverted, so an action could report a transfer that never happened. The status now follows the `success` field of the operation's `UserOperationEvent` in the bundle transaction's logs; with no matching event it is left unchanged.
+
+- [#1616](https://github.com/coinbase/agentkit/pull/1616) [`a260744`](https://github.com/coinbase/agentkit/commit/a260744935264f069595b52fffcf9840917d96b8) Thanks [@snuff12](https://github.com/snuff12)! - Fixed Solana keypair transaction sends to reject confirmed execution failures instead of returning their signatures as completed sends. Preserved the low-level confirmation response API.
+
+- [#1678](https://github.com/coinbase/agentkit/pull/1678) [`7fdeb73`](https://github.com/coinbase/agentkit/commit/7fdeb737b1c584db84fe368005b7f6630d114e3c) Thanks [@phdargen](https://github.com/phdargen)! - X402 payments now enforce the configured spend cap, match retry payments to the selected network, asset, amount, and recipient, and reject URLs outside registered origins and path scopes. Paid requests do not follow redirects. Bumped `@x402/evm`, `@x402/fetch`, and `@x402/svm` to `~2.27.0`.
+
+- [#1581](https://github.com/coinbase/agentkit/pull/1581) [`26ac304`](https://github.com/coinbase/agentkit/commit/26ac3042de6cef14dbb8aea5a940bad2b378d0c0) Thanks [@PrabalParihar](https://github.com/PrabalParihar)! - Changed the viem dependency from an exact pin to `^2.47.4` so projects on a newer viem 2.x share one copy and their wallet clients typecheck in `ViemWalletProvider`.
+
+- [#1705](https://github.com/coinbase/agentkit/pull/1705) [`0d52c8d`](https://github.com/coinbase/agentkit/commit/0d52c8da0e55102e6159892a92876d36ba61d76d) Thanks [@phdargen](https://github.com/phdargen)! - Derive `details.paymentUsed` in `retry_http_request_with_x402` from the created payment authorization and return an error if it disagrees with `selectedPaymentOption`.
+
+- [#1750](https://github.com/coinbase/agentkit/pull/1750) [`35f7a2c`](https://github.com/coinbase/agentkit/commit/35f7a2cdf7ededd9dd67c78f31cd744d57beb303) Thanks [@HoldFastDev](https://github.com/HoldFastDev)! - Fixed the x402 actions reporting "Payment was not settled" for any response other than 200. Settlement is now read from the payment response header, and all 2xx responses count as successful.
+
 ## 0.11.0
 
 ### Minor Changes
