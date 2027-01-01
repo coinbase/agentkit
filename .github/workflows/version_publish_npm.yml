@@ -9,8 +9,15 @@ on:
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
+  readiness:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release_readiness.yml
+
   version-and-publish:
     name: Version and Publish
+    needs: readiness
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: npm
     steps:

@@ -6,7 +6,14 @@ on:
     - cron: "0 21 * * *" # Run daily at 9 PM UTC / 5 PM EST
 
 jobs:
+  readiness:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release_readiness.yml
+
   publish-npm-nightly:
+    needs: readiness
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -44,6 +51,8 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   publish-pypi-nightly:
+    needs: readiness
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -67,7 +76,7 @@ jobs:
           git config user.name "GitHub Actions Bot"
           git config user.email "actions@github.com"
 
-      - uses: actions/setup-python@v4
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.10"
 
