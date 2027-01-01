@@ -16,8 +16,14 @@ from ...wallet_providers.evm_wallet_provider import EvmWalletProvider
 from ...wallet_providers.wallet_provider import WalletProvider
 from ..action_decorator import create_action
 from ..action_provider import ActionProvider
-from .constants import API_BASE_URL, CHAIN_ENDPOINTS, SUPPORTED_NETWORKS
+from .constants import (
+    API_BASE_URL,
+    CHAIN_ENDPOINTS,
+    REQUEST_TIMEOUT_SECONDS,
+    SUPPORTED_NETWORKS,
+)
 from .schemas import TokenVerdictSchema
+from .utils import clean_text, parse_verdict, payment_policy, read_bounded_json
 
 
 class X402BazaarActionProvider(ActionProvider[WalletProvider]):
@@ -34,6 +40,7 @@ class X402BazaarActionProvider(ActionProvider[WalletProvider]):
         Args:
             enable_payment: Pay $0.03 USDC/call over x402 using the agent's wallet instead of
                 the free daily tier. Requires an EVM wallet on Base. Defaults to False.
+                Only USDC on Base, to the x402 Bazaar payout address, up to $0.03 is signed.
 
         """
         super().__init__("x402bazaar", [])
@@ -70,6 +77,7 @@ Base for any chain) when payment is enabled.
             str: A JSON string containing the verdict or error details.
 
         """
+        response: requests.Response | None = None
         try:
             validated_args = TokenVerdictSchema(**args)
 
@@ -88,10 +96,22 @@ Base for any chain) when payment is enabled.
             if self._enable_payment and isinstance(wallet_provider, EvmWalletProvider):
                 client = self._create_x402_client(wallet_provider)
                 session = x402_requests(client)
-                response = session.get(url, params=params)
+                response = session.get(
+                    url,
+                    params=params,
+                    timeout=REQUEST_TIMEOUT_SECONDS,
+                    allow_redirects=False,
+                    stream=True,
+                )
             else:
                 params["free"] = "1"
-                response = requests.get(url, params=params)
+                response = requests.get(
+                    url,
+                    params=params,
+                    timeout=REQUEST_TIMEOUT_SECONDS,
+                    allow_redirects=False,
+                    stream=True,
+                )
 
             if response.status_code == 402:
                 return json.dumps(
@@ -106,18 +126,30 @@ Base for any chain) when payment is enabled.
                     }
                 )
 
-            if not response.ok:
+            # Not `response.ok`, which is also true for a redirect.
+            if response.status_code != 200:
+                # The body is left out: it is text from outside and says nothing the status does not.
                 return json.dumps(
                     {
                         "error": True,
                         "message": f"x402 Bazaar request failed with status {response.status_code}",
-                        "details": response.text[:500],
                     }
                 )
 
-            data = response.json()
-            # The free tier wraps the verdict in {"data": ...}; the paid call returns it raw.
-            verdict = data.get("data", data) if isinstance(data, dict) else data
+            verdict = parse_verdict(read_bounded_json(response))
+            if verdict is None:
+                # After the free daily call the API answers with a preview that holds no verdict.
+                return json.dumps(
+                    {
+                        "error": True,
+                        "message": "No verdict in the response",
+                        "details": (
+                            "The token is NOT verified. The free daily call may be used up: enable "
+                            "payment on the provider (enable_payment=True) with a funded EVM "
+                            "wallet, or try again tomorrow."
+                        ),
+                    }
+                )
             return json.dumps({"success": True, "verdict": verdict})
 
         except Exception as e:
@@ -125,12 +157,17 @@ Base for any chain) when payment is enabled.
                 {
                     "error": True,
                     "message": "Failed to fetch token verdict from x402 Bazaar",
-                    "details": str(e),
+                    "details": clean_text(str(e)),
                 }
             )
+        finally:
+            if response is not None:
+                response.close()
 
     def _create_x402_client(self, wallet_provider: EvmWalletProvider) -> x402ClientSync:
         """Create an x402 client configured for the given EVM wallet provider.
+
+        Its policy refuses every payment except the expected one, see payment_policy.
 
         Args:
             wallet_provider: The EVM wallet provider to sign payments with.
@@ -140,6 +177,7 @@ Base for any chain) when payment is enabled.
 
         """
         client = x402ClientSync()
+        client.register_policy(payment_policy)
         signer = wallet_provider.to_signer()
         register_exact_evm_client(client, EthAccountSigner(signer))
         return client

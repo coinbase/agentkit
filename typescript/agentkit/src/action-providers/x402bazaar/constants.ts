@@ -36,6 +36,31 @@ export const TOKEN_VERDICT_URL = `${API_BASE_URL}/token-verdict`;
 export const SUPPORTED_NETWORKS = ["base-mainnet", "arbitrum-mainnet"] as const;
 
 /**
- * USDC on Base — the asset the x402 challenge is priced in.
+ * The only payment this provider signs: USDC on Base mainnet, to the x402 Bazaar
+ * payout address, for at most $0.03. A 402 challenge that asks for anything else
+ * is refused before signing.
  */
+export const PAYMENT_NETWORK = "eip155:8453";
 export const USDC_BASE_ADDRESS = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+export const PAYMENT_RECIPIENT = "0x973A31858f4D2125f48C880542DA11a2796f12D6";
+
+/**
+ * Per-call spend cap in atomic USDC units (6 decimals): 30000 = $0.03.
+ */
+export const MAX_PAYMENT_ATOMIC = 30000n;
+
+/**
+ * Time limit for each HTTP request, including reading its body.
+ */
+export const REQUEST_TIMEOUT_MS = 60_000;
+
+/**
+ * Largest response body that is read. A full verdict is a few kilobytes.
+ */
+export const MAX_RESPONSE_BYTES = 262_144;
+
+/**
+ * Limits for the text that reaches the model.
+ */
+export const MAX_TEXT_LENGTH = 300;
+export const MAX_REASONS = 10;

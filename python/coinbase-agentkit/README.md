@@ -629,6 +629,16 @@ This section provides a detailed list of all available action providers and thei
 </table>
 </details>
 
+<details>
+<summary><strong>x402 Bazaar</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>token_verdict_check</code></td>
+    <td width="768">Checks a token on Base, Solana and 12 other chains before buying or approving it, and returns a SAFE / CAUTION / AVOID / UNKNOWN verdict with reasons. One free call a day, or $0.03 USDC per call over x402.</td>
+</tr>
+</table>
+</details>
+
 ## Wallet Providers
 
 AgentKit supports the following wallet providers:

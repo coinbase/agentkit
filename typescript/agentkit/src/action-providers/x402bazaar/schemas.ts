@@ -39,6 +39,7 @@ export const TokenVerdictSchema = z
         "Optional intended trade size in USD. Tunes the recommended max safe position size in the verdict.",
       ),
   })
+  .strip()
   .describe("Input schema for an x402 Bazaar pre-trade token-verdict safety check");
 
 /**
@@ -48,6 +49,7 @@ export interface X402BazaarConfig {
   /**
    * Pay $0.03 USDC per call over x402 using the agent's wallet, instead of the
    * free daily tier. Requires an EVM wallet provider on Base. Default: false.
+   * Only USDC on Base, to the x402 Bazaar payout address, up to $0.03 is signed.
    */
   enablePayment?: boolean;
 }

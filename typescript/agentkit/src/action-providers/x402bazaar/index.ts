@@ -1,3 +1,2 @@
 export * from "./x402bazaarActionProvider";
-export * from "./schemas";
-export * from "./constants";
+export type { X402BazaarConfig } from "./schemas";

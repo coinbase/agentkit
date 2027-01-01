@@ -8,10 +8,17 @@ This directory contains the **X402BazaarActionProvider**, which screens tokens o
 
 By default it uses the free daily tier (1 full call/day per IP, no wallet needed). When `enablePayment` is set and an EVM wallet is available, it pays $0.03 USDC per call over x402.
 
+## Payment safety
+
+With `enablePayment` the provider signs one kind of payment only: USDC on Base mainnet (`eip155:8453`), to the x402 Bazaar payout address, for at most $0.03 per call. The limits are in `constants.ts` and are checked against the 402 challenge before signing. Any other network, asset, recipient or amount is refused.
+
+Requests have a time limit and do not follow redirects. Only the verdict, confidence, headline, reasons and recommended size reach the model, with control characters removed and lengths capped.
+
 ## Actions
 
 - `token_verdict_check`: Pre-trade safety check for a token on any of those chains (via the `chain` input).
-  - **address** (string, required): The token contract address (`0x` + 40 hex chars).
+  - **address** (string, required): The token contract address (`0x` + 40 hex chars) or a Solana mint (base58).
+  - **chain** (string, optional): The chain the token is on. Default `base`; a base58 token implies `solana`.
   - **amountUsd** (number, optional): Intended trade size in USD; tunes the recommended max safe size.
 
 ## Network Support

@@ -7,6 +7,7 @@ import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import { TokenVerdictSchema, X402BazaarConfig } from "./schemas";
 import { API_BASE_URL, CHAIN_ENDPOINTS, SUPPORTED_NETWORKS } from "./constants";
+import { boundedFetch, cleanText, parseVerdict, paymentPolicy, readBoundedJson } from "./utils";
 
 /**
  * X402BazaarActionProvider screens Base ERC-20 tokens before an agent buys or
@@ -78,14 +79,14 @@ on Base for any chain) when payment is enabled on the provider.
       if (this.enablePayment && walletProvider instanceof EvmWalletProvider) {
         // Paid path: pay $0.03 USDC/call over x402 using the agent's wallet.
         const client = this.createX402Client(walletProvider);
-        const fetchWithPayment = wrapFetchWithPayment(fetch, client);
+        const fetchWithPayment = wrapFetchWithPayment(boundedFetch, client);
         response = await fetchWithPayment(`${url}?${params.toString()}`, {
           method: "GET",
         });
       } else {
         // Free tier (default): one full call per day per IP, no payment.
         params.set("free", "1");
-        response = await fetch(`${url}?${params.toString()}`, { method: "GET" });
+        response = await boundedFetch(`${url}?${params.toString()}`, { method: "GET" });
       }
 
       if (response.status === 402) {
@@ -99,29 +100,48 @@ on Base for any chain) when payment is enabled on the provider.
       }
 
       if (!response.ok) {
-        const body = (await response.text()).slice(0, 500);
+        // The body is left out: it is text from outside and says nothing the status does not.
         return JSON.stringify({
           error: true,
           message: `x402 Bazaar request failed with status ${response.status}`,
-          details: body,
         });
       }
 
-      const json = (await response.json()) as Record<string, unknown>;
-      // The free tier wraps the verdict in { data }; the paid x402 call returns it raw.
-      const verdict = (json.data as unknown) ?? json;
+      const verdict = parseVerdict(await readBoundedJson(response));
+      if (!verdict) {
+        // After the free daily call the API answers with a preview that holds no verdict.
+        return JSON.stringify({
+          error: true,
+          message: "No verdict in the response",
+          details:
+            "The token is NOT verified. The free daily call may be used up: enable payment on the " +
+            "provider (enablePayment: true) with a funded EVM wallet, or try again tomorrow.",
+        });
+      }
       return JSON.stringify({ success: true, verdict });
     } catch (error) {
       return JSON.stringify({
         error: true,
         message: "Failed to fetch token verdict from x402 Bazaar",
-        details: error instanceof Error ? error.message : String(error),
+        details: cleanText(error instanceof Error ? error.message : String(error)),
       });
     }
   }
 
   /**
-   * Creates an x402 client configured for the given EVM wallet provider.
+   * Checks if the action provider supports the given network.
+   * This is the network of the agent wallet; tokens on other chains are screened through `chain`.
+   *
+   * @param network - The network to check support for.
+   * @returns True if the network is supported.
+   */
+  supportsNetwork(network: Network): boolean {
+    return (SUPPORTED_NETWORKS as readonly string[]).includes(network.networkId ?? "");
+  }
+
+  /**
+   * Creates an x402 client configured for the given EVM wallet provider. Its policy
+   * refuses every payment except the expected one, see paymentPolicy.
    * Mirrors the in-repo x402 provider's signer construction.
    *
    * @param walletProvider - The EVM wallet provider to sign payments with.
@@ -129,6 +149,7 @@ on Base for any chain) when payment is enabled on the provider.
    */
   private createX402Client(walletProvider: EvmWalletProvider): x402Client {
     const client = new x402Client();
+    client.registerPolicy(paymentPolicy);
     const account = walletProvider.toSigner();
     const signer = {
       ...account,
@@ -147,17 +168,6 @@ on Base for any chain) when payment is enabled on the provider.
     };
     registerExactEvmScheme(client, { signer });
     return client;
-  }
-
-  /**
-   * Checks if the action provider supports the given network.
-   * x402 Bazaar screens Base mainnet ERC-20 tokens only.
-   *
-   * @param network - The network to check support for.
-   * @returns True if the network is Base mainnet.
-   */
-  supportsNetwork(network: Network): boolean {
-    return (SUPPORTED_NETWORKS as readonly string[]).includes(network.networkId ?? "");
   }
 }
 

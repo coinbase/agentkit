@@ -29,5 +29,22 @@ TOKEN_VERDICT_URL = f"{API_BASE_URL}/token-verdict"
 # for tokens on every chain in CHAIN_ENDPOINTS via the `chain` input regardless.
 SUPPORTED_NETWORKS = ["base-mainnet", "arbitrum-mainnet"]
 
-# USDC on Base — the asset the x402 challenge is priced in.
+# The only payment this provider signs: USDC on Base mainnet, to the x402 Bazaar payout
+# address, for at most $0.03. A 402 challenge that asks for anything else is refused
+# before signing.
+PAYMENT_NETWORK = "eip155:8453"
 USDC_BASE_ADDRESS = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+PAYMENT_RECIPIENT = "0x973A31858f4D2125f48C880542DA11a2796f12D6"
+
+# Per-call spend cap in atomic USDC units (6 decimals): 30000 = $0.03.
+MAX_PAYMENT_ATOMIC = 30_000
+
+# Seconds to wait for the connection, and for each read.
+REQUEST_TIMEOUT_SECONDS = 60
+
+# Largest response body that is read. A full verdict is a few kilobytes.
+MAX_RESPONSE_BYTES = 262_144
+
+# Limits for the text that reaches the model.
+MAX_TEXT_LENGTH = 300
+MAX_REASONS = 10
