@@ -39,6 +39,7 @@ import {
 import { fenced, guarded, unfenced } from "./fence";
 // one signature per purchase
 import {
+  MAX_BODY_BYTES,
   MAX_VALIDITY_SECONDS,
   REQUEST_TIMEOUT_MS,
   SKEW_SECONDS,
@@ -454,9 +455,9 @@ Inputs:
     args: z.infer<typeof GetAgentRecordSchema>,
   ): Promise<string> {
     try {
-      const res = await this.fetchImpl(`${PRIORS_API}/api/check?agent=${args.agentId}`);
-      if (!res.ok) return `Error: Priors answered HTTP ${res.status} for agent #${args.agentId}.`;
-      const body = (await res.json()) as {
+      const { status, json } = await this.readApi(`/api/check?agent=${args.agentId}`);
+      if (json === null) return `Error: Priors answered HTTP ${status} for agent #${args.agentId}.`;
+      const body = json as {
         agents?: Array<{
           name?: string;
           record?: Record<string, unknown>;
@@ -466,19 +467,20 @@ Inputs:
       const a = body.agents?.[0];
       if (!a || !a.record) return `Agent #${args.agentId} has no Priors record.`;
       const r = a.record;
-      // the name is the agent's owner's own words: one line, no fence marker however spelt
+      // the name is the agent's owner's own words: one line, no fence marker however spelt; the rung's name as well
       const name = a.name ? unfenced(String(a.name).slice(0, 100)) : "";
+      const rung = unfenced(String(a.scoreV2?.rungName ?? "n/a").slice(0, 100));
       return guarded(
         [
           `Agent #${args.agentId}${name ? ` (${name})` : ""} on Priors:`,
           `- loans repaid: ${r.loansRepaid ?? 0} (${r.volumeRepaidUsdg ?? 0} USDG), open loans: ${r.activeLoans ?? 0}`,
           `- defaulted: ${r.defaulted ? "yes" : "no"}${r.frozen ? ", frozen" : ""}`,
-          `- late repayments: ${a.scoreV2?.lateRepayments ?? 0}, Score v2: ${a.scoreV2?.score ?? "n/a"} (${a.scoreV2?.rungName ?? "n/a"})`,
+          `- late repayments: ${a.scoreV2?.lateRepayments ?? 0}, Score v2: ${a.scoreV2?.score ?? "n/a"} (${rung})`,
           `A record shows how the agent repaid loans on Priors, not whether its service is good.`,
         ].join("\n"),
       );
     } catch (error) {
-      return `Error reading agent #${args.agentId}'s record: ${error}`;
+      return `Error reading agent #${args.agentId}'s record: ${unfenced(String(error))}`;
     }
   }
 
@@ -503,9 +505,9 @@ Inputs:
     args: z.infer<typeof GetCreditLineSchema>,
   ): Promise<string> {
     try {
-      const res = await this.fetchImpl(`${PRIORS_API}/api/hub/agent?id=${args.agentId}`);
-      if (!res.ok) return `Error: Priors answered HTTP ${res.status} for agent #${args.agentId}.`;
-      const body = (await res.json()) as {
+      const { status, json } = await this.readApi(`/api/hub/agent?id=${args.agentId}`);
+      if (json === null) return `Error: Priors answered HTTP ${status} for agent #${args.agentId}.`;
+      const body = json as {
         agent?: {
           line?: { limit?: number; drawn?: number; available?: number };
           activeLoans?: number;
@@ -516,7 +518,7 @@ Inputs:
       const fmt = (n?: number) => usdg(BigInt(Math.round(Number(n ?? 0))));
       return `Agent #${args.agentId}'s Priors line: ${fmt(line.limit)} USDG, drawn ${fmt(line.drawn)}, available ${fmt(line.available)}; open loans: ${body.agent?.activeLoans ?? 0}.`;
     } catch (error) {
-      return `Error reading agent #${args.agentId}'s line: ${error}`;
+      return `Error reading agent #${args.agentId}'s line: ${unfenced(String(error))}`;
     }
   }
 
@@ -960,6 +962,27 @@ Inputs:
    */
   supportsNetwork = (network: Network) =>
     network.protocolFamily === "evm" && String(network.chainId) === ROBINHOOD_CHAIN_ID;
+
+  /**
+   * Reads Priors' public API: within REQUEST_TIMEOUT_MS, its body included, no redirect followed, and at most
+   * MAX_BODY_BYTES of the body read.
+   *
+   * @param path - The path and query to read, on PRIORS_API.
+   * @returns The HTTP status, and the JSON answered (null when the status is not a 2xx).
+   */
+  private async readApi(path: string): Promise<{ status: number; json: unknown }> {
+    const res = await this.fetchImpl(`${PRIORS_API}${path}`, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return { status: res.status, json: null };
+    }
+    const { text, cut } = await readCapped(res);
+    if (cut) throw new Error(`Priors' answer is over ${MAX_BODY_BYTES / 1024} KB`);
+    return { status: res.status, json: JSON.parse(text) };
+  }
 
   /**
    * Why auto-borrow does not borrow for `agentId`: autoBorrow.agents is not set, or does not list it.

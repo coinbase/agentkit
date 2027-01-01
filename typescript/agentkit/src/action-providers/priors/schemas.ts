@@ -8,10 +8,12 @@ const agentId = z
 
 export const GetAgentRecordSchema = z
   .object({ agentId })
+  .strip()
   .describe("Read an agent's Priors repayment record before paying or hiring it");
 
 export const GetCreditLineSchema = z
   .object({ agentId })
+  .strip()
   .describe(
     "Read an agent's Priors credit line: its size, what is drawn and available, its open loans",
   );
@@ -22,6 +24,7 @@ export const BorrowSchema = z
     amount: z.string().describe("Amount of USDG to borrow in human-readable format, e.g. 1.5"),
     days: z.number().int().positive().max(90).default(7).describe("Loan term in days (default 7)"),
   })
+  .strip()
   .describe("Borrow USDG from the agent's Priors credit line into this wallet");
 
 export const RepaySchema = z
@@ -31,6 +34,7 @@ export const RepaySchema = z
       .optional()
       .describe("The agent whose loan it is (optional): a loan of another agent is refused"),
   })
+  .strip()
   .describe("Repay a Priors loan in full (principal and fee) from this wallet");
 
 export const PayX402WithCreditSchema = z
@@ -65,6 +69,7 @@ export const PayX402WithCreditSchema = z
         "Request body, e.g. an OpenAI-style chat completion request as JSON; sent as application/json when it parses",
       ),
   })
+  .strip()
   .describe(
     "Pay an x402 URL in USDG on Robinhood Chain, borrowing the gap from the Priors line if needed",
   );
