@@ -609,6 +609,23 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Triqee</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>get_leadlag_divergence</code></td>
+    <td width="768">Fetches real-time lead-lag dislocation alpha between Tokyo CEX orderbooks and Base L2 DEX pools via the Triqee gateway.</td>
+</tr>
+<tr>
+    <td width="200"><code>simulate_flashflow_arbitrage</code></td>
+    <td width="768">Simulates zero-capital FlashFlow arbitrage routing on Base Mainnet and returns sanitized profitability and revert-safety metrics.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_b20_institutional_carry</code></td>
+    <td width="768">Queries live carry yields and venue metadata for institutional Real World Assets (RWAs) on Base B20 from the Triqee gateway.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Twitter</strong></summary>
 <table width="100%">
 <tr>

@@ -32,13 +32,13 @@ from .superfluid.superfluid_action_provider import (
     SuperfluidActionProvider,
     superfluid_action_provider,
 )
+from .triqee.triqee_action_provider import TriqeeActionProvider, triqee_action_provider
 from .twitter.twitter_action_provider import TwitterActionProvider, twitter_action_provider
 from .wallet.wallet_action_provider import WalletActionProvider, wallet_action_provider
 from .weth.weth_action_provider import WethActionProvider, weth_action_provider
 from .wow.wow_action_provider import WowActionProvider, wow_action_provider
 from .x402.schemas import X402Config
 from .x402.x402_action_provider import x402_action_provider, x402ActionProvider
-from .triqee.triqee_action_provider import TriqeeActionProvider, triqee_action_provider
 
 __all__ = [
     "AaveActionProvider",
@@ -58,8 +58,8 @@ __all__ = [
     "PythActionProvider",
     "SshActionProvider",
     "SuperfluidActionProvider",
-    "TwitterActionProvider",
     "TriqeeActionProvider",
+    "TwitterActionProvider",
     "WalletActionProvider",
     "WethActionProvider",
     "WowActionProvider",
@@ -88,4 +88,3 @@ __all__ = [
     "x402ActionProvider",
     "x402_action_provider",
 ]
-
