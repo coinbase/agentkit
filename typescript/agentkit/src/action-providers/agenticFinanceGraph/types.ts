@@ -220,5 +220,6 @@ export interface SellerResponse {
 export interface PlantedResponse {
   as_of: string;
   planted: boolean | null;
+  taken_over?: { now?: boolean | null } | null;
   error?: string;
 }

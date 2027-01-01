@@ -14,6 +14,7 @@ import {
   DEFAULT_REQUEST_TIMEOUT_MS,
   MAX_AGENT_DETECTIONS,
   OVERVIEW_FIGURES,
+  TAKEN_OVER_FACT,
 } from "./constants";
 import {
   AgentLookupResponse,
@@ -280,9 +281,10 @@ It returns:
 - how many counted payments registered agents have made to it, from how many distinct agents, and how many of those agents are ranked (L7 or above)
 - when it was first and last paid
 - payments left out of the count: routing hops, history from before the paying agent was registered, and receipts not read yet
-- whether it is a listed x402 seller, with its resource count and calls in the last 30 days
+- whether it is a listed x402 seller, with its resource count and calls in the last 30 days (left out when no registered agent has paid the address)
 - whether the address is itself the bound wallet of a ranked agent
 - planted_copy: whether the address was planted as a look-alike in an agent wallet's payment history, or runs the code such copies run (true, false, or null when it could not be read)
+- wallet_taken_over: whether a program on the wallet hands a payment on at once to an address that collects from other people's wallets (true, false, or null when it could not be read)
 
 Important notes:
 - Counts only: the list of payers is not returned
@@ -297,7 +299,7 @@ Important notes:
         ? `address=${encodeURIComponent(args.payee)}`
         : `endpoint=${encodeURIComponent(args.payee)}`;
 
-      const [payee, owner, planted] = await Promise.all([
+      const [payee, owner, facts] = await Promise.all([
         getJson<CounterpartyResponse & { error?: string }>(
           this.baseUrl,
           `/api/counterparty?${query}`,
@@ -310,7 +312,9 @@ Important notes:
               this.requestOptions(),
             ).catch(() => null)
           : Promise.resolve(null),
-        isAddress ? this.fetchPlanted(args.payee) : Promise.resolve(null),
+        isAddress
+          ? this.fetchAddressFacts(args.payee)
+          : Promise.resolve({ planted: null, takenOver: null }),
       ]);
 
       if (!isAddress && payee.status === 404) {
@@ -330,11 +334,15 @@ Important notes:
         const reason = cleanText(payee.body?.error) ?? "invalid payee";
         return `Error checking payee: ${reason}`;
       }
-      if (payee.status !== 200 || !payee.body) {
+      // A 404 for an address means that no registered agent has paid it yet. That is an answer.
+      const neverPaid = payee.status === 404;
+      if (!neverPaid && (payee.status !== 200 || !payee.body)) {
         throw new Error(`HTTP error! status: ${payee.status}`);
       }
 
-      const record = payee.body;
+      const record: Partial<CounterpartyResponse> = (!neverPaid && payee.body) || {
+        address: args.payee,
+      };
       const counted = cleanNumber(record.n_payments) ?? 0;
       const distinctAgents = cleanNumber(record.distinct_payers) ?? 0;
       const distinctRanked = cleanNumber(record.distinct_l7_payers) ?? 0;
@@ -347,10 +355,12 @@ Important notes:
               profile: cleanText(owner.body.agent.url),
             }
           : null;
-      const plantedWarning =
-        planted === true
+      const warning =
+        facts.planted === true
           ? "Warning: this address was planted as a look-alike in an agent wallet's payment history, or runs the code such copies run. "
-          : "";
+          : facts.takenOver === true
+            ? `Warning: a ${TAKEN_OVER_FACT} `
+            : "";
       const countLine =
         counted > 0
           ? `${distinctAgents} registered agents (${distinctRanked} of them ranked) made ${counted} counted payments to this destination${lastPaidAt ? `, the latest at ${lastPaidAt}` : ""}.`
@@ -376,15 +386,19 @@ Important notes:
             pre_registration_payments: cleanNumber(record.pre_registration_excluded?.payments) ?? 0,
             receipt_not_read_yet_payments: cleanNumber(record.receipt_not_read_yet?.payments) ?? 0,
           },
-          x402_seller: record.x402_seller
-            ? {
-                resources: cleanNumber(record.x402_seller.resources),
-                calls_30d: cleanNumber(record.x402_seller.calls_30d),
-              }
-            : null,
+          // Left out when no agent has paid the address: the answer then says nothing about it.
+          x402_seller: neverPaid
+            ? undefined
+            : record.x402_seller
+              ? {
+                  resources: cleanNumber(record.x402_seller.resources),
+                  calls_30d: cleanNumber(record.x402_seller.calls_30d),
+                }
+              : null,
           is_ranked_agent_wallet: rankedOwner,
-          planted_copy: planted,
-          summary: plantedWarning + countLine,
+          planted_copy: facts.planted,
+          wallet_taken_over: facts.takenOver,
+          summary: warning + countLine,
           definition: `${this.baseUrl}/def/cp.payers.l7.v1`,
           source: this.baseUrl,
         },
@@ -419,9 +433,10 @@ It takes the following inputs:
 It returns:
 - site_check.match: whether the public x402 directory lists this payTo for the resource's site: listed_for_this_site, listed_for_same_domain, listed_for_another_site, site_listed_with_other_addresses, domain_listed_with_other_addresses, or not_known
 - planted_copy: whether the payTo was planted as a look-alike in an agent wallet's payment history, or runs the code such copies run
+- wallet_taken_over: whether a program on the payTo wallet hands a payment on at once to an address that collects from other people's wallets
 - seller: the signed USDC payments the payTo received in the days the ledger keeps, from how many wallets, and how many of them came back on another day
 - price: its most common exact price and that price's share, the median and the largest payment; with an amount, how often exactly that amount was paid and whether it is above every payment seen
-- warnings: plain sentences for a planted copy, a payTo listed for another site, a site listed with other addresses, or an amount above every payment seen
+- warnings: plain sentences for a planted copy, a wallet that was taken over, a payTo listed for another site, a site listed with other addresses, or an amount above every payment seen
 
 Important notes:
 - Compare the payTo with the address you expected by plain equality as well; this tool adds evidence, it does not replace that comparison
@@ -432,13 +447,13 @@ Important notes:
   async checkX402Payment(args: z.infer<typeof CheckX402PaymentSchema>): Promise<string> {
     try {
       const amount = args.amountUsdc ? `&amount=${encodeURIComponent(args.amountUsdc)}` : "";
-      const [seller, planted] = await Promise.all([
+      const [seller, facts] = await Promise.all([
         getJson<SellerResponse>(
           this.baseUrl,
           `/api/seller?address=${encodeURIComponent(args.payTo)}&site=${encodeURIComponent(args.resource)}${amount}`,
           this.requestOptions(),
         ),
-        this.fetchPlanted(args.payTo),
+        this.fetchAddressFacts(args.payTo),
       ]);
 
       if (seller.status === 400) {
@@ -480,10 +495,13 @@ Important notes:
         : null;
 
       const warnings: string[] = [];
-      if (planted === true) {
+      if (facts.planted === true) {
         warnings.push(
           "The payTo was planted as a look-alike in an agent wallet's payment history, or runs the code such copies run. Confirm the address another way before paying.",
         );
+      }
+      if (facts.takenOver === true) {
+        warnings.push(`A ${TAKEN_OVER_FACT}`);
       }
       if (match === "listed_for_another_site") {
         warnings.push(
@@ -520,7 +538,8 @@ Important notes:
             addresses_listed_for_site: cleanNumber(hostCheck?.site_addresses_listed),
             reading: cleanText(hostCheck?.reading),
           },
-          planted_copy: planted,
+          planted_copy: facts.planted,
+          wallet_taken_over: facts.takenOver,
           seller: {
             listed: record.listed?.value === true,
             service_host: cleanText(record.listed?.service_host, 200),
@@ -539,6 +558,7 @@ Important notes:
             `${this.baseUrl}/def/seller.host.v1`,
             `${this.baseUrl}/def/seller.facts.v1`,
             `${this.baseUrl}/def/payee.facts.v5`,
+            `${this.baseUrl}/def/wallet.taken_over.v2`,
           ],
           source: this.baseUrl,
         },
@@ -653,12 +673,16 @@ Important notes:
   }
 
   /**
-   * Asks whether an address was planted as a look-alike copy. Never throws.
+   * Asks whether an address was planted as a look-alike copy, and whether somebody else has taken
+   * over its wallet. Never throws.
    *
    * @param address - The address to look up
-   * @returns true or false, or null when the answer could not be read
+   * @returns For each question true or false, or null when the answer could not be read
    */
-  private async fetchPlanted(address: string): Promise<boolean | null> {
+  private async fetchAddressFacts(
+    address: string,
+  ): Promise<{ planted: boolean | null; takenOver: boolean | null }> {
+    const yesOrNo = (value: unknown) => (typeof value === "boolean" ? value : null);
     try {
       const result = await getJson<PlantedResponse>(
         this.baseUrl,
@@ -666,11 +690,14 @@ Important notes:
         this.requestOptions(),
       );
       if (result.status !== 200 || !result.body) {
-        return null;
+        return { planted: null, takenOver: null };
       }
-      return result.body.planted === true ? true : result.body.planted === false ? false : null;
+      return {
+        planted: yesOrNo(result.body.planted),
+        takenOver: yesOrNo(result.body.taken_over?.now),
+      };
     } catch {
-      return null;
+      return { planted: null, takenOver: null };
     }
   }
 

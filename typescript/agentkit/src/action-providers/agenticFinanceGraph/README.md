@@ -54,11 +54,11 @@ Every action works on the free tier without configuration. Optional settings:
 
 - `check_payee`: Check a payment destination on Base before paying it
   - Accepts a 0x address (for example an x402 `payTo`) or the URL of an x402 resource listed in the x402 Bazaar
-  - Returns how many counted payments registered agents made to it, from how many distinct agents and how many of them ranked, first and last payment, what was left out of the count, whether it is a listed x402 seller, whether the address is itself a ranked agent's wallet, and whether it was planted as a look-alike in an agent wallet's payment history
+  - Returns how many counted payments registered agents made to it, from how many distinct agents and how many of them ranked, first and last payment, what was left out of the count, whether it is a listed x402 seller, whether the address is itself a ranked agent's wallet, whether it was planted as a look-alike in an agent wallet's payment history, and whether somebody else has taken over the wallet, so that a payment does not stay there
 
 - `check_x402_payment`: Check an x402 payment request on Base before signing it
   - Takes the `payTo`, the `resource` URL and, optionally, the amount in USDC from the payment requirements
-  - In x402 the server names the address to pay; this compares it with records the server does not control: whether the public x402 directory lists the `payTo` for the resource's site, whether the address is a planted look-alike, and the signed USDC payments it received, with its most common exact price, median and largest payment
+  - In x402 the server names the address to pay; this compares it with records the server does not control: whether the public x402 directory lists the `payTo` for the resource's site, whether the address is a planted look-alike, whether somebody else has taken over the wallet, and the signed USDC payments it received, with its most common exact price, median and largest payment
   - With an amount, says how often exactly that amount was paid and whether it is above every payment seen; returns plain warnings for each of these cases
   - It adds evidence to a plain equality check of the `payTo` against the address you expected; it does not replace it
 

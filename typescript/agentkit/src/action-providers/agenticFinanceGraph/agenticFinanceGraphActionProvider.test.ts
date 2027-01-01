@@ -493,6 +493,62 @@ describe("AgenticFinanceGraphActionProvider", () => {
       expect(result.planted_copy).toBe(true);
       expect(result.summary).toMatch(/^Warning: this address was planted as a look-alike/);
     });
+
+    it("warns when somebody else has taken over the wallet", async () => {
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.includes("/api/counterparty")) return respond(200, COUNTERPARTY);
+        if (url.includes("/api/planted"))
+          return respond(200, { as_of: "t", planted: false, taken_over: { now: true } });
+        return respond(200, { as_of: "t", ranked: false, agent: null });
+      });
+
+      const result = JSON.parse(
+        await agenticFinanceGraphActionProvider().checkPayee({ payee: PAYEE }),
+      );
+
+      expect(result.planted_copy).toBe(false);
+      expect(result.wallet_taken_over).toBe(true);
+      expect(result.summary).toMatch(/^Warning: a payment to this address does not stay there/);
+    });
+
+    it("answers for an address no registered agent has paid, and keeps the warning", async () => {
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.includes("/api/counterparty")) {
+          return respond(404, { ok: false, error: "no counted payment into this address" });
+        }
+        if (url.includes("/api/planted")) {
+          return respond(200, { as_of: "t", planted: false, taken_over: { now: true } });
+        }
+        return respond(200, { as_of: "t", ranked: false, agent: null });
+      });
+
+      const result = JSON.parse(
+        await agenticFinanceGraphActionProvider().checkPayee({ payee: PAYEE }),
+      );
+
+      expect(result.found).toBe(true);
+      expect(result.address).toBe(PAYEE);
+      expect(result.paid_by_registered_agents.counted_payments).toBe(0);
+      expect(result).not.toHaveProperty("x402_seller");
+      expect(result.wallet_taken_over).toBe(true);
+      expect(result.summary).toMatch(/^Warning: a payment to this address does not stay there/);
+      expect(result.summary).toMatch(/No registered agent has made a counted payment/);
+    });
+
+    it("says so when it could not read whether the wallet was taken over", async () => {
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.includes("/api/counterparty")) return respond(200, COUNTERPARTY);
+        if (url.includes("/api/planted")) return respond(200, { as_of: "t", planted: false });
+        return respond(200, { as_of: "t", ranked: false, agent: null });
+      });
+
+      const result = JSON.parse(
+        await agenticFinanceGraphActionProvider().checkPayee({ payee: PAYEE }),
+      );
+
+      expect(result.wallet_taken_over).toBeNull();
+      expect(result.summary).not.toMatch(/^Warning/);
+    });
   });
 
   describe("checkX402Payment", () => {
@@ -627,6 +683,28 @@ describe("AgenticFinanceGraphActionProvider", () => {
       expect(result.price.single_usual_price).toBe(false);
       expect(result.your_amount.times_the_most_common).toBeNull();
       expect(result.warnings).toEqual([]);
+    });
+
+    it("warns when the payTo is listed for the site but the wallet was taken over", async () => {
+      fetchMock.mockImplementation(async (url: string) =>
+        url.includes("/api/planted")
+          ? respond(200, { as_of: "t", planted: false, taken_over: { now: true } })
+          : respond(200, SELLER),
+      );
+
+      const result = JSON.parse(
+        await agenticFinanceGraphActionProvider().checkX402Payment({
+          payTo: PAYEE,
+          resource: RESOURCE,
+          amountUsdc: "0.01",
+        }),
+      );
+
+      expect(result.site_check.match).toBe("listed_for_this_site");
+      expect(result.wallet_taken_over).toBe(true);
+      expect(result.warnings).toHaveLength(1);
+      expect(result.warnings[0]).toMatch(/does not stay there/);
+      expect(result.summary).toBe(result.warnings[0]);
     });
 
     it("still returns the check when the planted lookup fails", async () => {

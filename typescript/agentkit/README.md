@@ -186,11 +186,11 @@ const agent = createAgent({
 </tr>
 <tr>
     <td width="200"><code>check_payee</code></td>
-    <td width="768">Checks a payment destination on Base (an address or an x402 resource URL): how many registered and ranked agents have paid it, when, whether it is a listed x402 seller, and whether it was planted as a look-alike address.</td>
+    <td width="768">Checks a payment destination on Base (an address or an x402 resource URL): how many registered and ranked agents have paid it, when, whether it is a listed x402 seller, whether it was planted as a look-alike address, and whether the wallet was taken over.</td>
 </tr>
 <tr>
     <td width="200"><code>check_x402_payment</code></td>
-    <td width="768">Checks an x402 payment request on Base before signing: whether the payTo is listed for the resource's site, whether it is a planted look-alike, and how the amount compares with what that address is usually paid.</td>
+    <td width="768">Checks an x402 payment request on Base before signing: whether the payTo is listed for the resource's site, whether it is a planted look-alike or a wallet that was taken over, and how the amount compares with what that address is usually paid.</td>
 </tr>
 <tr>
     <td width="200"><code>get_agent_economy_overview</code></td>

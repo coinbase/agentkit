@@ -57,3 +57,9 @@ export const OVERVIEW_FIGURES = [
   "live_incidents",
   "poison_wallets_targeted_7d",
 ] as const;
+
+/**
+ * What a taken-over wallet means for a payment (definition wallet.taken_over.v2), without the article.
+ */
+export const TAKEN_OVER_FACT =
+  "payment to this address does not stay there: a program on the wallet hands it on at once to an address that collects from other people's wallets.";
