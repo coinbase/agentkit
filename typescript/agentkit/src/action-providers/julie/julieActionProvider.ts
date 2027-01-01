@@ -1,17 +1,8 @@
 import { z } from "zod";
 import { ActionProvider } from "../actionProvider";
 import { CreateAction } from "../actionDecorator";
-import {
-  auditContract,
-  checkHoneypot,
-  quarantineStatus,
-  type JulieClientConfig,
-} from "./client";
-import {
-  AuditContractSchema,
-  CheckHoneypotSchema,
-  QuarantineStatusSchema,
-} from "./schemas";
+import { auditContract, checkHoneypot, quarantineStatus, type JulieClientConfig } from "./client";
+import { AuditContractSchema, CheckHoneypotSchema, QuarantineStatusSchema } from "./schemas";
 
 /**
  * JulieActionProvider gives an agent a pre-trade safety gate backed by
@@ -31,11 +22,23 @@ import {
 export class JulieActionProvider extends ActionProvider {
   private readonly config: JulieClientConfig;
 
+  /**
+   * Julie provider helper.
+   *
+   * @param config - Input value.
+   * @returns Result value.
+   */
   constructor(config: JulieClientConfig = {}) {
     super("julie", []);
     this.config = config;
   }
 
+  /**
+   * Julie provider helper.
+   *
+   * @param args - Input value.
+   * @returns Result value.
+   */
   @CreateAction({
     name: "audit_contract",
     description: `
@@ -53,6 +56,12 @@ A quarantine flag means the contract is uncertified / flagged for review, not pr
     return auditContract(this.config, args);
   }
 
+  /**
+   * Julie provider helper.
+   *
+   * @param args - Input value.
+   * @returns Result value.
+   */
   @CreateAction({
     name: "check_honeypot",
     description: `
@@ -68,6 +77,12 @@ Pricing: 10 free checks per UTC day per caller, then $0.01 per check via x402 (B
     return checkHoneypot(this.config, args);
   }
 
+  /**
+   * Julie provider helper.
+   *
+   * @param _args - Input value.
+   * @returns Result value.
+   */
   @CreateAction({
     name: "quarantine_status",
     description: `
@@ -77,9 +92,7 @@ It takes no inputs and is free. Use it to report the size of Julie's quarantine 
 `,
     schema: QuarantineStatusSchema,
   })
-  async quarantineStatus(
-    _args: z.infer<typeof QuarantineStatusSchema>,
-  ): Promise<string> {
+  async quarantineStatus(_args: z.infer<typeof QuarantineStatusSchema>): Promise<string> {
     return quarantineStatus(this.config);
   }
 
