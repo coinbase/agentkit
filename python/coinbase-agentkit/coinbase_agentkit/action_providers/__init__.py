@@ -16,6 +16,11 @@ from .cdp.cdp_smart_wallet_action_provider import (
     CdpSmartWalletActionProvider,
     cdp_smart_wallet_action_provider,
 )
+from .chainguard.chainguard_action_provider import (
+    ChainGuardActionProvider,
+    chainguard_action_provider,
+)
+from .chainguard.schemas import ChainGuardConfig
 from .compound.compound_action_provider import CompoundActionProvider, compound_action_provider
 from .erc20.erc20_action_provider import ERC20ActionProvider, erc20_action_provider
 from .erc721.erc721_action_provider import Erc721ActionProvider, erc721_action_provider
@@ -47,6 +52,8 @@ __all__ = [
     "CdpApiActionProvider",
     "CdpEvmWalletActionProvider",
     "CdpSmartWalletActionProvider",
+    "ChainGuardActionProvider",
+    "ChainGuardConfig",
     "CompoundActionProvider",
     "ERC20ActionProvider",
     "Erc721ActionProvider",
@@ -67,6 +74,7 @@ __all__ = [
     "cdp_api_action_provider",
     "cdp_evm_wallet_action_provider",
     "cdp_smart_wallet_action_provider",
+    "chainguard_action_provider",
     "compound_action_provider",
     "create_action",
     "erc20_action_provider",
