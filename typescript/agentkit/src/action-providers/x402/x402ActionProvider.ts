@@ -1,3 +1,4 @@
+import { getAddress, isAddress } from "viem";
 import { z } from "zod";
 import { ActionProvider } from "../actionProvider";
 import { Network } from "../../network";
@@ -380,6 +381,7 @@ DO NOT use this action directly without first trying make_http_request!`,
     walletProvider: WalletProvider,
     args: z.infer<typeof RetryWithX402Schema>,
   ): Promise<string> {
+    let paymentAuthorizationMismatch = false;
     try {
       // Check if service is registered
       if (!isUrlAllowed(args.url, this.registeredServices)) {
@@ -462,8 +464,59 @@ DO NOT use this action directly without first trying make_http_request!`,
         );
       }
 
-      // Create x402 client with appropriate signer
+      // Create x402 client with appropriate signer and capture the authorization actually created
       const client = await this.createX402Client(walletProvider, args.selectedPaymentOption);
+      const paymentCapture: {
+        created: {
+          network: string;
+          asset: string;
+          amount: string;
+          matchesSelection: boolean;
+        } | null;
+      } = { created: null };
+      client.onAfterPaymentCreation(async context => {
+        const x402Version = context.paymentRequired.x402Version;
+        const req = context.selectedRequirements;
+        const reqAmount = this.getRequirementAmount(x402Version, req);
+        const authPayload = (
+          context.paymentPayload as {
+            payload?: { authorization?: { value?: unknown; to?: unknown } };
+          }
+        )?.payload?.authorization;
+        const signedAmount = typeof authPayload?.value === "string" ? authPayload.value : reqAmount;
+        const signedPayTo = typeof authPayload?.to === "string" ? authPayload.to : req.payTo;
+        const reqMatches = this.matchesSelectedPaymentOption(
+          x402Version,
+          req,
+          args.selectedPaymentOption,
+        );
+        // EVM addresses are case-insensitive; other formats (e.g. base58 SVM) must match exactly.
+        const signedPayToMatches =
+          isAddress(signedPayTo, { strict: false }) && isAddress(req.payTo, { strict: false })
+            ? getAddress(signedPayTo) === getAddress(req.payTo)
+            : signedPayTo === req.payTo;
+
+        const authMatches =
+          signedAmount !== undefined &&
+          reqAmount !== undefined &&
+          /^\d+$/.test(signedAmount) &&
+          /^\d+$/.test(reqAmount) &&
+          BigInt(signedAmount) === BigInt(reqAmount) &&
+          signedPayToMatches;
+
+        const matchesSelection = reqMatches && authMatches;
+        paymentCapture.created = {
+          network: req.network,
+          asset: req.asset,
+          amount: signedAmount ?? "",
+          matchesSelection,
+        };
+
+        if (!matchesSelection) {
+          paymentAuthorizationMismatch = true;
+          throw new Error("Payment authorization mismatch");
+        }
+      });
       const fetchWithPayment = wrapFetchWithPayment(createNoRedirectFetch(), client);
 
       // Build URL with query params and determine if body is allowed
@@ -500,27 +553,21 @@ DO NOT use this action directly without first trying make_http_request!`,
         }
       }
 
-      // Get the amount used (supports both v1 and v2 formats)
-      const amountUsed =
-        args.selectedPaymentOption.maxAmountRequired ??
-        args.selectedPaymentOption.amount ??
-        args.selectedPaymentOption.price;
-
-      // Check if the response was successful
-      // Payment is only settled on 200 status
-      if (response.status !== 200) {
+      if (!response.ok) {
         return JSON.stringify({
           status: "error",
-          message: `Request failed with status ${response.status}. Payment was not settled.`,
+          message: `Request failed with status ${response.status}. ${this.describeSettlement(paymentCapture.created !== null, paymentProof)}`,
           httpStatus: response.status,
           data,
           details: {
             url: finalUrl,
             method,
+            paymentProof,
           },
         });
       }
 
+      const createdPayment = paymentCapture.created;
       return JSON.stringify({
         status: "success",
         data,
@@ -528,15 +575,27 @@ DO NOT use this action directly without first trying make_http_request!`,
         details: {
           url: finalUrl,
           method,
-          paymentUsed: {
-            network: args.selectedPaymentOption.network,
-            asset: args.selectedPaymentOption.asset,
-            amount: amountUsed,
-          },
+          paymentUsed: createdPayment
+            ? {
+                network: createdPayment.network,
+                asset: createdPayment.asset,
+                amount: createdPayment.amount,
+              }
+            : null,
           paymentProof,
         },
       });
     } catch (error) {
+      if (paymentAuthorizationMismatch) {
+        return JSON.stringify({
+          status: "error",
+          error: true,
+          message: "Payment authorization mismatch",
+          details:
+            "The created payment authorization did not match the selected payment option, so the paid retry was not sent.",
+        });
+      }
+
       return handleHttpError(error, args.url);
     }
   }
@@ -611,6 +670,10 @@ Unless specifically instructed otherwise, prefer the two-step approach with make
 
       // Create x402 client with appropriate signer
       const client = await this.createX402Client(walletProvider);
+      let paymentCreated = false;
+      client.onAfterPaymentCreation(async () => {
+        paymentCreated = true;
+      });
       const fetchWithPayment = wrapFetchWithPayment(createNoRedirectFetch(), client);
 
       // Build URL with query params and determine if body is allowed
@@ -646,17 +709,16 @@ Unless specifically instructed otherwise, prefer the two-step approach with make
         }
       }
 
-      // Check if the response was successful
-      // Payment is only settled on 200 status
-      if (response.status !== 200) {
+      if (!response.ok) {
         return JSON.stringify(
           {
             success: false,
-            message: `Request failed with status ${response.status}. Payment was not settled.`,
+            message: `Request failed with status ${response.status}. ${this.describeSettlement(paymentCreated, paymentProof)}`,
             url: finalUrl,
             method,
             status: response.status,
             data,
+            paymentProof,
           },
           null,
           2,
@@ -838,6 +900,87 @@ These are the only services that can be called using make_http_request or make_h
     (SUPPORTED_NETWORKS as readonly string[]).includes(network.networkId!);
 
   /**
+   * Extracts the atomic payment amount from a v1 or v2 payment requirement.
+   *
+   * @param x402Version - The x402 protocol version (1 or 2)
+   * @param paymentRequirement - The payment requirement object
+   * @param paymentRequirement.amount - The v2 atomic payment amount
+   * @param paymentRequirement.maxAmountRequired - The v1 atomic payment amount
+   * @returns The atomic amount string if present
+   */
+  private getRequirementAmount(
+    x402Version: number,
+    paymentRequirement: { amount?: string; maxAmountRequired?: string },
+  ): string | undefined {
+    return x402Version === 1 ? paymentRequirement.maxAmountRequired : paymentRequirement.amount;
+  }
+
+  /**
+   * Checks whether a fresh 402 payment requirement exactly matches the caller-selected option.
+   *
+   * @param x402Version - The x402 protocol version (1 or 2)
+   * @param paymentRequirement - The fresh payment requirement returned by the server
+   * @param paymentRequirement.scheme - Payment scheme identifier
+   * @param paymentRequirement.network - Network identifier
+   * @param paymentRequirement.asset - Asset address or identifier
+   * @param paymentRequirement.payTo - Recipient address
+   * @param paymentRequirement.amount - The v2 atomic payment amount
+   * @param paymentRequirement.maxAmountRequired - The v1 atomic payment amount
+   * @param selectedPaymentOption - The payment option selected by the caller
+   * @returns True if every payment-relevant field matches
+   */
+  private matchesSelectedPaymentOption(
+    x402Version: number,
+    paymentRequirement: {
+      scheme: string;
+      network: string;
+      asset: string;
+      payTo: string;
+      amount?: string;
+      maxAmountRequired?: string;
+    },
+    selectedPaymentOption: z.infer<typeof RetryWithX402Schema>["selectedPaymentOption"],
+  ): boolean {
+    const expectedAmount = selectedPaymentOption.maxAmountRequired ?? selectedPaymentOption.amount;
+    const actualAmount = this.getRequirementAmount(x402Version, paymentRequirement);
+    return (
+      paymentRequirement.scheme === selectedPaymentOption.scheme &&
+      paymentRequirement.network === selectedPaymentOption.network &&
+      paymentRequirement.asset === selectedPaymentOption.asset &&
+      paymentRequirement.payTo === selectedPaymentOption.payTo &&
+      expectedAmount !== null &&
+      expectedAmount !== undefined &&
+      actualAmount !== undefined &&
+      /^\d+$/.test(expectedAmount) &&
+      /^\d+$/.test(actualAmount) &&
+      BigInt(actualAmount) === BigInt(expectedAmount)
+    );
+  }
+
+  /**
+   * Describes whether the payment for a failed request was settled. Only the server's payment
+   * response header reports that; the HTTP status does not.
+   *
+   * @param paymentCreated - Whether a payment authorization was created for the request
+   * @param paymentProof - The decoded payment response header, if the server sent one
+   * @returns A sentence describing the settlement state
+   */
+  private describeSettlement(
+    paymentCreated: boolean,
+    paymentProof: Record<string, unknown> | null,
+  ): string {
+    if (paymentProof?.success === true) {
+      return "Payment was settled.";
+    }
+    if (paymentProof?.success === false) {
+      return "Payment was not settled.";
+    }
+    return paymentCreated
+      ? "A payment was sent, but the server did not report whether it was settled. Check before paying again."
+      : "No payment was sent.";
+  }
+
+  /**
    * Creates an x402 client configured for the given wallet provider.
    *
    * @param walletProvider - The wallet provider to configure the client for
@@ -870,23 +1013,10 @@ These are the only services that can be called using make_http_request or make_h
           return true;
         }
 
-        const expectedAmount =
-          selectedPaymentOption.maxAmountRequired ?? selectedPaymentOption.amount;
-        const actualAmount =
-          x402Version === 1
-            ? (paymentRequirement as unknown as { maxAmountRequired?: string }).maxAmountRequired
-            : paymentRequirement.amount;
-        return (
-          paymentRequirement.scheme === selectedPaymentOption.scheme &&
-          paymentRequirement.network === selectedPaymentOption.network &&
-          paymentRequirement.asset === selectedPaymentOption.asset &&
-          paymentRequirement.payTo === selectedPaymentOption.payTo &&
-          expectedAmount !== null &&
-          expectedAmount !== undefined &&
-          actualAmount !== undefined &&
-          /^\d+$/.test(expectedAmount) &&
-          /^\d+$/.test(actualAmount) &&
-          BigInt(actualAmount) === BigInt(expectedAmount)
+        return this.matchesSelectedPaymentOption(
+          x402Version,
+          paymentRequirement,
+          selectedPaymentOption,
         );
       }),
     );

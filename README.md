@@ -203,6 +203,27 @@ By using AgentKit you accept that managing these surfaces and keeping your funds
 
 Guardrails middleware is one common strategy. See the [LangChain middleware docs](./typescript/framework-extensions/langchain/README.md#middleware) and the [guardrails chatbot example](./typescript/examples/langchain-guardrails-cdp-chatbot), which combines human-in-the-loop approval for transfers with prompt injection filtering.
 
+**Checklist before funding a wallet.** The numbers in the examples column are illustrations, not defaults; choose your own. AgentKit enforces only the fields named below; the other rows are controls you add in middleware or at the signer. Field and tool names follow the TypeScript LangChain [guardrails example](./typescript/examples/langchain-guardrails-cdp-chatbot).
+
+| Decision | Where to set it | Example (illustrative, not a default) |
+| --- | --- | --- |
+| Approval scope | `humanInTheLoopMiddleware({ interruptOn: { ... } })` from `langchain`, as in the guardrails example. Interrupt every fund-moving tool you register, not only `ERC20ActionProvider_transfer`: `WalletActionProvider_native_transfer`, `ERC20ActionProvider_approve`, `SplActionProvider_transfer`, `CdpEvmWalletActionProvider_swap`, and `X402ActionProvider_retry_http_request_with_x402` / `X402ActionProvider_make_http_request_with_x402`. | Pause every transfer above an amount you set; approve, edit, or reject. |
+| Per-transfer cap | `x402ActionProvider({ maxPaymentUsdc })` (default `1.0` USDC, or `X402_MAX_PAYMENT_USDC`) for x402 payments. Other providers have no built-in amount cap: reject the call in custom middleware before the tool runs. | Reject any single transfer or x402 payment over 5 USDC. |
+| Cumulative cap and time window | No built-in limit. Track amounts in custom `createMiddleware` or an external signer/policy, and check and reserve before execution so two concurrent calls cannot both pass. | At most 25 USDC per rolling 24 hours. |
+| Destination allowlist | x402: `registeredServices` (empty by default, so nothing is callable until listed) with `allowDynamicServiceRegistration` left `false`. For transfers, check the recipient argument and the token contract in custom middleware. `ERC20ActionProvider_approve` grants an allowance a later transfer can use without naming the recipient, so cap the allowance too. | Only the recipients and contracts you listed; reject everything else. |
+| Asset and network | Wallet provider `networkId` (or `NETWORK_ID`, default `base-sepolia`), and the token contract passed to each ERC-20 action. | One asset on one network per agent, listed in your policy. |
+| Approval expiry | The built-in approval waits for a decision and has no age limit. Reject a stale request when its decision arrives, or expire it in custom middleware. | Approvals older than 10 minutes are rejected. |
+| No approver response | Fail closed: no decision means the tool call does not run. Use a durable checkpointer instead of `MemorySaver` if a pending approval must survive a restart. | A pending request that gets no decision is rejected and logged. |
+| Audit record | No built-in log. Keep what the approval shows (`req.name` and `req.args` in the guardrails example), the decision, the approver, the reason, and the returned transaction hash or tool result. | Time, tool, recipient, amount, asset, network, decision, approver, hash. |
+| Testnet first | `NETWORK_ID=base-sepolia` (the default when unset) with faucet funds. | Run the full approval and cap flow on testnet before funding a mainnet wallet. |
+
+What this checklist does not do:
+
+- None of it is enforced by AgentKit itself. A system prompt instruction is not enforcement, and any action provider registered without matching middleware stays callable by the model.
+- A human approval records that someone approved the arguments shown at that moment. It does not prove the model was not manipulated, that the approver understood the request, or that the arguments matched what was finally signed.
+- Pattern-based prompt injection filtering is best-effort, not a security boundary.
+- A spend cap checked before execution is not atomic with the chain unless the check and reservation are serialized. Concurrent calls, retries, and on-chain allowances granted outside the checklist can still move funds, so keep the funded balance small enough that a failed control is acceptable.
+
 ## 🤝 Contributing
 
 **AgentKit is actively looking for community contributions!**
