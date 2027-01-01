@@ -43,6 +43,7 @@ interface ResolvedX402Config {
   allowDynamicServiceRegistration: boolean;
   registeredFacilitators: Record<string, string>;
   maxPaymentUsdc: number;
+  prePaymentCheck?: X402Config["prePaymentCheck"];
 }
 
 /**
@@ -68,6 +69,7 @@ export class X402ActionProvider extends ActionProvider<WalletProvider> {
       registeredFacilitators: config.registeredFacilitators ?? {},
       maxPaymentUsdc:
         config.maxPaymentUsdc ?? parseFloat(process.env.X402_MAX_PAYMENT_USDC ?? "1.0"),
+      prePaymentCheck: config.prePaymentCheck,
     };
     this.registeredServices = new Set(this.config.registeredServices);
   }
@@ -464,8 +466,16 @@ DO NOT use this action directly without first trying make_http_request!`,
         );
       }
 
+      // Build URL with query params and determine if body is allowed
+      const finalUrl = buildUrlWithParams(args.url, args.queryParams);
+      const method = args.method;
+
       // Create x402 client with appropriate signer and capture the authorization actually created
-      const client = await this.createX402Client(walletProvider, args.selectedPaymentOption);
+      const client = await this.createX402Client(
+        walletProvider,
+        { url: finalUrl, method },
+        args.selectedPaymentOption,
+      );
       const paymentCapture: {
         created: {
           network: string;
@@ -519,9 +529,6 @@ DO NOT use this action directly without first trying make_http_request!`,
       });
       const fetchWithPayment = wrapFetchWithPayment(createNoRedirectFetch(), client);
 
-      // Build URL with query params and determine if body is allowed
-      const finalUrl = buildUrlWithParams(args.url, args.queryParams);
-      const method = args.method;
       const canHaveBody = ["POST", "PUT", "PATCH"].includes(method);
 
       // Build headers, adding Content-Type for JSON body
@@ -669,13 +676,14 @@ Unless specifically instructed otherwise, prefer the two-step approach with make
         );
       }
 
-      // Create x402 client with appropriate signer
-      const client = await this.createX402Client(walletProvider);
-      const fetchWithPayment = wrapFetchWithPayment(createNoRedirectFetch(), client);
-
       // Build URL with query params and determine if body is allowed
       const finalUrl = buildUrlWithParams(args.url, args.queryParams);
       const method = args.method;
+
+      // Create x402 client with appropriate signer
+      const client = await this.createX402Client(walletProvider, { url: finalUrl, method });
+      const fetchWithPayment = wrapFetchWithPayment(createNoRedirectFetch(), client);
+
       const canHaveBody = ["POST", "PUT", "PATCH"].includes(method);
 
       // Build headers, adding Content-Type for JSON body
@@ -959,11 +967,15 @@ These are the only services that can be called using make_http_request or make_h
    * Creates an x402 client configured for the given wallet provider.
    *
    * @param walletProvider - The wallet provider to configure the client for
-   * @returns Configured x402Client, capped at maxPaymentUsdc per payment
+   * @param request - The request being paid for, passed to the optional prePaymentCheck
+   * @param request.url - The final request URL
+   * @param request.method - The HTTP method
    * @param selectedPaymentOption - The approved payment option for a retry; omitted for direct payments
+   * @returns Configured x402Client, capped at maxPaymentUsdc per payment
    */
   private async createX402Client(
     walletProvider: WalletProvider,
+    request: { url: string; method: string },
     selectedPaymentOption?: z.infer<typeof RetryWithX402Schema>["selectedPaymentOption"],
   ): Promise<x402Client> {
     const { maxPaymentUsdc } = this.config;
@@ -1017,6 +1029,16 @@ These are the only services that can be called using make_http_request or make_h
     } else if (walletProvider instanceof SvmWalletProvider) {
       const signer = await walletProvider.toSigner();
       registerExactSvmScheme(client, { signer });
+    }
+
+    const prePaymentCheck = this.config.prePaymentCheck;
+    if (prePaymentCheck) {
+      client.onBeforePaymentCreation(async ({ selectedRequirements }) => {
+        const result = await prePaymentCheck({ ...request, selectedRequirements });
+        if (!result.allow) {
+          return { abort: true, reason: result.reason ?? "blocked by prePaymentCheck" };
+        }
+      });
     }
 
     return client;

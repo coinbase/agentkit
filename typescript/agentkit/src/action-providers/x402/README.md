@@ -49,6 +49,25 @@ const provider = x402ActionProvider(config);
 - **USDC-Only Payments**: All payments are restricted to USDC assets only
 - **Payment Limits**: Enforces maximum payment amount per request (default: 1.0 USDC)
 - **Dynamic Registration Control**: Optional runtime service registration via agent
+- **Pre-Payment Check (optional)**: `prePaymentCheck` runs right before a payment is signed and can block it
+
+### Pre-Payment Check
+
+`prePaymentCheck` is off by default. When set, it is called with the request URL, method and the payment
+requirement the x402 client selected, right before signing. Returning `{ allow: false, reason }` aborts the
+payment and nothing is signed. It applies to `retry_http_request_with_x402` and `make_http_request_with_x402`.
+
+```typescript
+import { x402ActionProvider } from "@coinbase/agentkit";
+
+const provider = x402ActionProvider({
+  registeredServices: ["https://api.example.com"],
+  prePaymentCheck: async ({ url, method, selectedRequirements }) => {
+    // Your own rules: allowlists, price checks, an external endpoint check, ...
+    return { allow: true };
+  },
+});
+```
 
 ## Actions
 
