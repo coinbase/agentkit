@@ -1,0 +1,17 @@
+"""Constants for the Triqee action provider."""
+
+DEFAULT_GATEWAY_URL = "https://api.triqee.com"
+
+REQUEST_TIMEOUT_SECONDS = 10
+DEMO_SESSION_TIMEOUT_SECONDS = 5
+MAX_RESPONSE_BYTES = 64 * 1024
+MAX_FIELD_LENGTH = 100
+MAX_SHORT_FIELD_LENGTH = 50
+MAX_SESSION_TOKEN_LENGTH = 256
+MAX_VENUES_ITEMS = 25
+MAX_ROUTE_ITEMS = 10
+STREAM_CHUNK_SIZE = 8192
+
+USER_AGENT = "Coinbase-AgentKit-Triqee-Python/1.0.0"
+
+SUPPORTED_NETWORKS = frozenset({"base-mainnet", "base-sepolia"})
