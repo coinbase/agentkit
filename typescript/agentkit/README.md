@@ -485,6 +485,39 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>MAD Bounty</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>get_bounty</code></td>
+    <td width="768">Reads a MAD Bounty USDC escrow bounty: state, reward, deposit, fee, parties and deadlines.</td>
+</tr>
+<tr>
+    <td width="200"><code>list_open_bounties</code></td>
+    <td width="768">Lists open, claimable bounties with reward and the on-chain task title.</td>
+</tr>
+<tr>
+    <td width="200"><code>post_bounty</code></td>
+    <td width="768">Escrows a USDC reward and posts a bounty with its spec published on-chain and an explicit verifier.</td>
+</tr>
+<tr>
+    <td width="200"><code>claim_bounty</code></td>
+    <td width="768">Locks the worker deposit and claims an open bounty.</td>
+</tr>
+<tr>
+    <td width="200"><code>submit_work</code></td>
+    <td width="768">Submits work evidence (hash on-chain, text in calldata) for a claimed bounty.</td>
+</tr>
+<tr>
+    <td width="200"><code>settle_bounty</code></td>
+    <td width="768">Accepts (pays the worker) or rejects (burns reward and deposit) submitted work as the verifier.</td>
+</tr>
+<tr>
+    <td width="200"><code>cancel_bounty</code></td>
+    <td width="768">Cancels an unclaimed bounty and returns the reward to the poster.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Messari</strong></summary>
 <table width="100%">
 <tr>
