@@ -11,110 +11,46 @@ import {
 import { VALID8_PATHS } from "./constants";
 import {
   Valid8FetchResult,
+  fetchErrorToAgent,
   fetchValid8Json,
+  httpStatusToAgent,
   isRecord,
+  localActionError,
+  localError,
+  ownValue,
   summarizePaymentRequired,
   toAgentJson,
+  unexpectedResponse,
 } from "./utils";
-
-/**
- * Extracts a message from an untrusted response body
- *
- * @param body - The parsed response body
- * @param fallback - The message used when the body has no message
- * @returns The server message or the fallback message
- */
-const extractMessage = (body: unknown, fallback: string): string => {
-  if (isRecord(body) && typeof body.message === "string") {
-    return body.message;
-  }
-  return fallback;
-};
-
-/**
- * Converts a request failure code into a structured agent result
- *
- * @param error - The failure code from the fetch helper
- * @returns A structured error result
- */
-const fetchErrorToAgent = (error: string): Record<string, unknown> => {
-  if (error === "timeout") {
-    return { status: "timeout", message: "The Valid8 request timed out." };
-  }
-
-  if (error === "network_error") {
-    return {
-      status: "network_error",
-      message: "Could not reach Valid8. Check network access and try again.",
-    };
-  }
-
-  if (error === "response_too_large") {
-    return {
-      status: "error",
-      error: "response_too_large",
-      message: "The Valid8 response exceeded the input limit.",
-    };
-  }
-
-  if (error === "invalid_json") {
-    return {
-      status: "error",
-      error: "invalid_json",
-      message: "The Valid8 response was not valid JSON.",
-    };
-  }
-
-  return { status: "error", error, message: "The Valid8 request failed." };
-};
-
-/**
- * Converts a non-success HTTP status into a structured agent result
- *
- * @param status - The HTTP status code
- * @param body - The parsed response body
- * @returns A structured error result
- */
-const httpStatusToAgent = (status: number, body: unknown): Record<string, unknown> => {
-  if (status === 400 || status === 422) {
-    return {
-      status: "invalid_input",
-      httpStatus: status,
-      message: extractMessage(body, "Valid8 rejected the request inputs."),
-    };
-  }
-
-  if (status === 429) {
-    return {
-      status: "rate_limited",
-      httpStatus: 429,
-      message: "Valid8 rate limit reached. Wait and try again.",
-    };
-  }
-
-  if (status >= 300 && status < 400) {
-    return {
-      status: "error",
-      error: "redirect_not_followed",
-      httpStatus: status,
-      message: "Valid8 returned a redirect and this provider does not follow redirects.",
-    };
-  }
-
-  return {
-    status: "error",
-    httpStatus: status,
-    message: extractMessage(body, `Valid8 returned HTTP ${status}.`),
-  };
-};
+import {
+  AuthorizeProofExtras,
+  mapAuthorizeIntent,
+  mapClearancePolicy,
+  mapJwks,
+  mapListWitnesses,
+  mapPrecheckCounterparty,
+  mapQuorumBundle,
+  mapVerificationSummary,
+} from "./output";
+import {
+  LiabilityVerificationResult,
+  fetchJwksDocument,
+  verifyClearancePassLocal,
+  verifyLiabilityArtifactLocal,
+  verifyQuorumBundleLocal,
+} from "./verify";
 
 /**
  * Converts a signed key document response into a result part
  *
  * @param result - The fetch result for the document
- * @returns The document or a structured error for that part
+ * @param mapper - The allowlist mapper for the document
+ * @returns The mapped document or a structured error for that part
  */
-const keyDocumentToAgent = (result: Valid8FetchResult): unknown => {
+const keyDocumentToAgent = (
+  result: Valid8FetchResult,
+  mapper: (raw: unknown) => Record<string, unknown> | undefined,
+): unknown => {
   if (result.error !== null) {
     return {
       error: result.error,
@@ -123,27 +59,250 @@ const keyDocumentToAgent = (result: Valid8FetchResult): unknown => {
   }
 
   if (result.status === 200) {
-    if (isRecord(result.json)) {
-      return result.json;
+    const mapped = mapper(result.json);
+    if (mapped !== undefined) {
+      return mapped;
     }
-    return {
-      status: "error",
-      error: "unexpected_response",
-      httpStatus: 200,
-      message: "Valid8 returned an unexpected response.",
-    };
+    return unexpectedResponse(200);
   }
 
   return {
     error: `http_${result.status}`,
     httpStatus: result.status,
-    message: extractMessage(result.json, `Valid8 returned HTTP ${result.status}.`),
+    message: "Valid8 returned an HTTP error.",
   };
 };
 
 /**
+ * Builds the allowlisted verification summary for an authorize intent artifact
+ *
+ * @param result - The local liability verification result
+ * @returns A local verification summary
+ */
+const liabilitySummary = (result: LiabilityVerificationResult): Record<string, unknown> => {
+  const summary: Record<string, unknown> = {
+    valid: result.valid,
+    signatureValid: result.signatureValid,
+    signerRecognized: result.signerRecognized,
+    expired: result.expired,
+  };
+  if (result.decision !== null) {
+    summary.decision = result.decision;
+  }
+  if (result.intent !== null) {
+    summary.intent = result.intent;
+  }
+  if (result.evidenceDigest !== null) {
+    summary.evidenceDigest = result.evidenceDigest;
+  }
+  if (result.keyId !== null) {
+    summary.keyId = result.keyId;
+  }
+  if (result.error !== undefined) {
+    summary.error = result.error;
+  }
+  return mapVerificationSummary(summary) ?? { valid: false, error: "verification_failed" };
+};
+
+/**
+ * Verifies proof objects for an authorize intent response before they are returned
+ *
+ * @param raw - The untrusted authorize intent response
+ * @returns The verified proof fields for the mapper
+ */
+const prepareAuthorizeProofs = async (
+  raw: Record<string, unknown>,
+): Promise<AuthorizeProofExtras> => {
+  const extras: AuthorizeProofExtras = {
+    liabilityPresent: false,
+    liabilityArtifact: null,
+    liabilityVerification: null,
+    onchainPassPresent: false,
+    onchainPass: null,
+    onchainPassVerification: null,
+  };
+
+  if (Object.prototype.hasOwnProperty.call(raw, "liabilityArtifact")) {
+    extras.liabilityPresent = true;
+    const rawArtifact = ownValue(raw, "liabilityArtifact");
+    if (rawArtifact !== null) {
+      const jwks = await fetchJwksDocument();
+      const verified = await verifyLiabilityArtifactLocal(rawArtifact, jwks);
+      extras.liabilityArtifact = verified.artifact;
+      extras.liabilityVerification = liabilitySummary(verified.result);
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(raw, "onchainPass")) {
+    extras.onchainPassPresent = true;
+    const rawPass = ownValue(raw, "onchainPass");
+    if (rawPass !== null) {
+      const verified = await verifyClearancePassLocal(rawPass);
+      extras.onchainPass = verified.pass;
+      const summary: Record<string, unknown> = {
+        valid: verified.result.valid,
+        signatureValid: verified.result.signatureValid,
+        signerRecognized: verified.result.signerRecognized,
+        expired: verified.result.expired,
+      };
+      if (verified.result.error !== undefined) {
+        summary.error = verified.result.error;
+      }
+      extras.onchainPassVerification = mapVerificationSummary(summary) ?? {
+        valid: false,
+        error: "verification_failed",
+      };
+    }
+  }
+
+  return extras;
+};
+
+/**
+ * Builds the locally verified proof result for valid8_verify_proof
+ *
+ * @param args - The proof inputs
+ * @returns The allowlisted local verification result
+ */
+const buildVerifyProofResult = async (
+  args: z.infer<typeof VerifyProofSchema>,
+): Promise<Record<string, unknown>> => {
+  const hasLiability = args.liabilityArtifact !== null && args.liabilityArtifact !== undefined;
+  const hasPass = args.onchainPass !== null && args.onchainPass !== undefined;
+  const hasQuorum = args.quorumBundle !== null && args.quorumBundle !== undefined;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const jwks = hasLiability || hasQuorum ? await fetchJwksDocument() : undefined;
+  const liability = hasLiability
+    ? await verifyLiabilityArtifactLocal(args.liabilityArtifact, jwks, nowSec)
+    : null;
+  const pass = hasPass ? await verifyClearancePassLocal(args.onchainPass, nowSec) : null;
+  const quorum = hasQuorum ? await verifyQuorumBundleLocal(args.quorumBundle, jwks, nowSec) : null;
+
+  const checks: Record<string, unknown> = {};
+  if (liability !== null) {
+    const result = liability.result;
+    const check: Record<string, unknown> = {
+      valid: result.valid,
+      signatureValid: result.signatureValid,
+      signerRecognized: result.signerRecognized,
+      expired: result.expired,
+      decision: result.decision,
+      intent: result.intent,
+      evidenceDigest: result.evidenceDigest,
+      keyId: result.keyId,
+    };
+    if (result.error !== undefined) {
+      check.error = result.error;
+    }
+    checks.liabilityArtifact = check;
+  }
+  if (pass !== null) {
+    const result = pass.result;
+    const check: Record<string, unknown> = {
+      valid: result.valid,
+      signatureValid: result.signatureValid,
+      signerRecognized: result.signerRecognized,
+      expired: result.expired,
+    };
+    if (result.error !== undefined) {
+      check.error = result.error;
+    }
+    checks.onchainPass = check;
+  }
+  if (quorum !== null) {
+    const check: Record<string, unknown> = {
+      valid: quorum.valid,
+      quorumMet: quorum.quorumMet,
+      validSignaturesCount: quorum.validSignaturesCount,
+      requiredThreshold: quorum.requiredThreshold,
+      verifiedWitnessIds: quorum.verifiedWitnessIds,
+      rejectedSignatures: quorum.rejectedSignatures,
+      artifactValid: quorum.artifactValid,
+      artifactSignatureValid: quorum.artifactSignatureValid,
+      artifactExpired: quorum.artifactExpired,
+    };
+    if (quorum.error !== undefined) {
+      check.error = quorum.error;
+    }
+    checks.quorumBundle = check;
+  }
+
+  const presentResults = [liability?.result, pass?.result, quorum].filter(
+    item => item !== null && item !== undefined,
+  ) as Array<{ valid: boolean }>;
+  const valid = presentResults.length > 0 && presentResults.every(item => item.valid);
+
+  const signatureValid =
+    (liability === null || liability.result.signatureValid) &&
+    (pass === null || pass.result.signatureValid) &&
+    (quorum === null || quorum.artifactSignatureValid);
+  const signerRecognized =
+    (liability === null || liability.result.signerRecognized) &&
+    (pass === null || pass.result.signerRecognized) &&
+    (quorum === null || quorum.artifactSignerRecognized);
+  const expired =
+    (liability !== null && liability.result.expired) ||
+    (pass !== null && pass.result.expired) ||
+    (quorum !== null && quorum.artifactExpired);
+
+  const artifactSource =
+    liability !== null
+      ? {
+          decision: liability.result.decision,
+          intent: liability.result.intent,
+          evidenceDigest: liability.result.evidenceDigest,
+          keyId: liability.result.keyId,
+        }
+      : quorum !== null
+        ? {
+            decision: quorum.artifactDecision,
+            intent: quorum.artifactIntent,
+            evidenceDigest: quorum.artifactEvidenceDigest,
+            keyId: quorum.artifactKeyId,
+          }
+        : { decision: null, intent: null, evidenceDigest: null, keyId: null };
+
+  const output: Record<string, unknown> = {
+    verification: "local",
+    valid,
+    signatureValid,
+    signerRecognized,
+    expired,
+    decision: artifactSource.decision,
+    intent: artifactSource.intent,
+    evidenceDigest: artifactSource.evidenceDigest,
+    keyId: artifactSource.keyId,
+    verifiedAt: new Date(nowSec * 1000).toISOString(),
+  };
+
+  if (pass !== null) {
+    output.onchainPassValid = pass.result.valid;
+    output.onchainPassSignatureValid = pass.result.signatureValid;
+    output.onchainPassSignerRecognized = pass.result.signerRecognized;
+    output.onchainPassExpired = pass.result.expired;
+  }
+  if (quorum !== null) {
+    output.quorumMet = quorum.quorumMet;
+    output.validSignaturesCount = quorum.validSignaturesCount;
+    output.requiredThreshold = quorum.requiredThreshold;
+    output.verifiedWitnessIds = quorum.verifiedWitnessIds;
+    output.rejectedSignatures = quorum.rejectedSignatures;
+  }
+  output.checks = checks;
+
+  if (!valid) {
+    const error =
+      liability?.result.error ?? pass?.result.error ?? quorum?.error ?? "verification_failed";
+    output.error = error;
+  }
+
+  return output;
+};
+
+/**
  * Valid8ActionProvider is a read-only action provider for Valid8 decision checks
- * and Ed25519 decision proof verification for x402 agent payments.
+ * and local Ed25519 decision proof verification for x402 agent payments.
  */
 export class Valid8ActionProvider extends ActionProvider {
   /**
@@ -158,7 +317,7 @@ export class Valid8ActionProvider extends ActionProvider {
    * The Valid8 endpoint is paid per call over x402 and this action never pays.
    *
    * @param args - The counterparty precheck parameters
-   * @returns A JSON string with the decision, a payment_required result, or a structured error
+   * @returns A JSON string with defined decision fields, a payment_required result, or a structured error
    */
   @CreateAction({
     name: "valid8_precheck_counterparty",
@@ -170,7 +329,8 @@ It takes the following inputs:
 
 Important notes:
 - The Valid8 endpoint is paid per call over x402 and this action never pays.
-- When payment is required, the result says so with payment options.
+- The result contains only a defined set of fields.
+- When payment is required, the result says so with validated payment options.
 - Run this before paying an x402 endpoint with retry_http_request_with_x402.
 - Treat the decision as an observation for the developer's own policy, not as an approval to pay.`,
     schema: PrecheckCounterpartySchema,
@@ -204,15 +364,16 @@ Important notes:
       }
 
       if (result.status === 200) {
-        return toAgentJson(result.json);
+        const mapped = mapPrecheckCounterparty(result.json);
+        if (mapped === undefined) {
+          return toAgentJson(unexpectedResponse(200));
+        }
+        return toAgentJson(mapped);
       }
 
-      return toAgentJson(httpStatusToAgent(result.status, result.json));
-    } catch (error: unknown) {
-      return toAgentJson({
-        status: "error",
-        message: error instanceof Error ? error.message : String(error),
-      });
+      return toAgentJson(httpStatusToAgent(result.status));
+    } catch {
+      return toAgentJson(localActionError());
     }
   }
 
@@ -221,7 +382,7 @@ Important notes:
    * The Valid8 endpoint is paid per call over x402 and this action never pays.
    *
    * @param args - The payment intent parameters
-   * @returns A JSON string with the decision or liability artifact, a payment_required result, or a structured error
+   * @returns A JSON string with defined decision fields, a payment_required result, or a structured error
    */
   @CreateAction({
     name: "valid8_authorize_intent",
@@ -236,6 +397,8 @@ It takes the following inputs:
 
 Important notes:
 - When the call is paid for, the result includes a signed Ed25519 liability artifact with decision ALLOW, HOLD, or DENY.
+- The result contains only a defined set of fields.
+- Returned liability and ClearancePass objects are verified locally in this process before they are returned.
 - The Valid8 endpoint is paid per call over x402 and this action never pays.
 - Run this after make_http_request returns a 402 from a seller and before retry_http_request_with_x402.
 - Verify any returned liabilityArtifact with valid8_verify_proof.`,
@@ -284,24 +447,31 @@ Important notes:
       }
 
       if (result.status === 200) {
-        return toAgentJson(result.json);
+        if (!isRecord(result.json)) {
+          return toAgentJson(unexpectedResponse(200));
+        }
+        const proofs = await prepareAuthorizeProofs(result.json);
+        const mapped = mapAuthorizeIntent(result.json, proofs);
+        if (mapped === undefined) {
+          return toAgentJson(unexpectedResponse(200));
+        }
+        return toAgentJson(mapped);
       }
 
-      return toAgentJson(httpStatusToAgent(result.status, result.json));
-    } catch (error: unknown) {
-      return toAgentJson({
-        status: "error",
-        message: error instanceof Error ? error.message : String(error),
-      });
+      return toAgentJson(httpStatusToAgent(result.status));
+    } catch {
+      return toAgentJson(localActionError());
     }
   }
 
   /**
    * Verifies a Valid8 signed liability artifact, an EIP-712 ClearancePass,
-   * or a valid8.quorum.v1 witness bundle. This action is free.
+   * or a valid8.quorum.v1 witness bundle locally in this process.
+   * The proof itself is not sent to Valid8. Public keys are fetched with a
+   * free read-only HTTPS request.
    *
    * @param args - The proof objects to verify
-   * @returns A JSON string with the verification result or a structured error
+   * @returns A JSON string with the local verification result or a structured error
    */
   @CreateAction({
     name: "valid8_verify_proof",
@@ -312,9 +482,14 @@ It takes the following inputs:
 - quorumBundle: optional witness bundle object
 
 Important notes:
-- This endpoint is free.
-- Returns valid, signatureValid, signerRecognized, expired, decision, and quorum fields when present.
-- valid false means the proof must not be relied on.`,
+- Signatures are checked locally in the agent process with Ed25519.
+- Liability artifact keys are fetched over HTTPS from https://quicksilveralgo.com/.well-known/jwks.json.
+- Quorum witness keys are fetched over HTTPS from https://quicksilveralgo.com/api/network/witnesses.
+- ClearancePass signatures are checked locally against https://quicksilveralgo.com/.well-known/valid8-signers.json.
+- The proof itself is not sent to Valid8. Because the public keys are fetched, this action makes a free read-only network request.
+- The result contains only a defined set of fields.
+- Returns verification "local", valid, signatureValid, signerRecognized, expired, decision, intent, evidenceDigest, keyId, and verifiedAt, plus per-proof fields when present.
+- A valid signature on a HOLD or DENY decision is not an approval to pay. valid false means the proof must not be relied on.`,
     schema: VerifyProofSchema,
   })
   async verifyProof(args: z.infer<typeof VerifyProofSchema>): Promise<string> {
@@ -331,42 +506,9 @@ Important notes:
         });
       }
 
-      const payload: Record<string, unknown> = {};
-      if (args.liabilityArtifact !== null && args.liabilityArtifact !== undefined) {
-        payload.liabilityArtifact = args.liabilityArtifact;
-      }
-      if (args.onchainPass !== null && args.onchainPass !== undefined) {
-        payload.onchainPass = args.onchainPass;
-      }
-      if (args.quorumBundle !== null && args.quorumBundle !== undefined) {
-        payload.quorumBundle = args.quorumBundle;
-      }
-
-      const result = await fetchValid8Json(VALID8_PATHS.verifyProof, {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-
-      if (result.error !== null) {
-        return toAgentJson(fetchErrorToAgent(result.error));
-      }
-
-      if (result.status === 402) {
-        return toAgentJson(
-          summarizePaymentRequired(result.status, result.json, result.paymentRequired),
-        );
-      }
-
-      if (result.status === 200) {
-        return toAgentJson(result.json);
-      }
-
-      return toAgentJson(httpStatusToAgent(result.status, result.json));
-    } catch (error: unknown) {
-      return toAgentJson({
-        status: "error",
-        message: error instanceof Error ? error.message : String(error),
-      });
+      return toAgentJson(await buildVerifyProofResult(args));
+    } catch {
+      return toAgentJson(localActionError());
     }
   }
 
@@ -374,7 +516,7 @@ Important notes:
    * Reads the live Valid8 witness directory for valid8.quorum.v1. This action is free.
    *
    * @param _args - No parameters
-   * @returns A JSON string with the live witness directory or a structured error
+   * @returns A JSON string with defined witness fields or a structured error
    */
   @CreateAction({
     name: "valid8_list_witnesses",
@@ -383,7 +525,7 @@ It takes no inputs.
 
 Important notes:
 - This endpoint is free.
-- Returns the live threshold, activeCount, voting, and active witness public keys.`,
+- The result contains only a defined set of witness fields, including threshold, activeCount, voting, and active witness public keys.`,
     schema: Valid8EmptySchema,
   })
   async listWitnesses(_args: z.infer<typeof Valid8EmptySchema>): Promise<string> {
@@ -395,32 +537,16 @@ Important notes:
       }
 
       if (result.status === 200) {
-        if (!isRecord(result.json)) {
-          return toAgentJson({
-            status: "error",
-            error: "unexpected_response",
-            httpStatus: 200,
-            message: "Valid8 returned an unexpected response.",
-          });
+        const mapped = mapListWitnesses(result.json);
+        if (mapped === undefined) {
+          return toAgentJson(unexpectedResponse(200));
         }
-
-        const data = result.json;
-        const witnesses = Array.isArray(data.witnesses) ? data.witnesses : [];
-        return toAgentJson({
-          version: data.version ?? null,
-          threshold: data.threshold ?? null,
-          activeCount: data.activeCount ?? null,
-          voting: data.voting ?? null,
-          witnesses,
-        });
+        return toAgentJson(mapped);
       }
 
-      return toAgentJson(httpStatusToAgent(result.status, result.json));
-    } catch (error: unknown) {
-      return toAgentJson({
-        status: "error",
-        message: error instanceof Error ? error.message : String(error),
-      });
+      return toAgentJson(httpStatusToAgent(result.status));
+    } catch {
+      return toAgentJson(localActionError());
     }
   }
 
@@ -428,7 +554,7 @@ Important notes:
    * Reads a valid8.quorum.v1 witness bundle by decision id. This action is free.
    *
    * @param args - The quorum bundle lookup parameters
-   * @returns A JSON string with the bundle, a not_found result, or a structured error
+   * @returns A JSON string with defined bundle fields, a not_found result, or a structured error
    */
   @CreateAction({
     name: "valid8_get_quorum_bundle",
@@ -438,6 +564,7 @@ It takes the following inputs:
 
 Important notes:
 - This endpoint is free.
+- The result contains only a defined set of bundle fields.
 - Pass the returned bundle to valid8_verify_proof as quorumBundle.`,
     schema: GetQuorumBundleSchema,
   })
@@ -451,20 +578,31 @@ Important notes:
       }
 
       if (result.status === 404) {
-        const body = isRecord(result.json) ? result.json : {};
-        return toAgentJson({ ...body, status: "not_found" });
+        return toAgentJson({
+          status: "not_found",
+          error: "quorum_not_found",
+          decisionId: args.decisionId,
+        });
       }
 
       if (result.status === 200) {
-        return toAgentJson(result.json);
+        const mapped = mapQuorumBundle(result.json, args.decisionId);
+        if (mapped.bundle === undefined) {
+          return toAgentJson(
+            localError(
+              mapped.error ?? "unexpected_response",
+              mapped.error === "unexpected_response"
+                ? "Valid8 returned an unexpected response."
+                : "Valid8 returned a quorum bundle that could not be accepted.",
+            ),
+          );
+        }
+        return toAgentJson(mapped.bundle);
       }
 
-      return toAgentJson(httpStatusToAgent(result.status, result.json));
-    } catch (error: unknown) {
-      return toAgentJson({
-        status: "error",
-        message: error instanceof Error ? error.message : String(error),
-      });
+      return toAgentJson(httpStatusToAgent(result.status));
+    } catch {
+      return toAgentJson(localActionError());
     }
   }
 
@@ -473,7 +611,7 @@ Important notes:
    * intent-binding policy. This action is free.
    *
    * @param _args - No parameters
-   * @returns A JSON string with the JWKS and clearance policy, or a partial result with an error part
+   * @returns A JSON string with defined key and policy fields, or a partial result with an error part
    */
   @CreateAction({
     name: "valid8_get_signing_keys",
@@ -482,7 +620,8 @@ It takes no inputs.
 
 Important notes:
 - This endpoint is free.
-- Use these documents for independent verification.`,
+- Use these documents for independent verification.
+- The result contains only a defined set of fields.`,
     schema: Valid8EmptySchema,
   })
   async getSigningKeys(_args: z.infer<typeof Valid8EmptySchema>): Promise<string> {
@@ -493,14 +632,11 @@ Important notes:
       ]);
 
       return toAgentJson({
-        jwks: keyDocumentToAgent(jwksResult),
-        clearancePolicy: keyDocumentToAgent(policyResult),
+        jwks: keyDocumentToAgent(jwksResult, mapJwks),
+        clearancePolicy: keyDocumentToAgent(policyResult, mapClearancePolicy),
       });
-    } catch (error: unknown) {
-      return toAgentJson({
-        status: "error",
-        message: error instanceof Error ? error.message : String(error),
-      });
+    } catch {
+      return toAgentJson(localActionError());
     }
   }
 

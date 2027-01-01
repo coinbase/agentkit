@@ -4,16 +4,21 @@
 export const VALID8_BASE_URL = "https://quicksilveralgo.com";
 
 /**
+ * Issuer value found in live Valid8 liability artifacts
+ */
+export const VALID8_ISSUER = "https://valid8tion.xyz";
+
+/**
  * API paths for the Valid8 decision surfaces
  */
 export const VALID8_PATHS = {
   precheckCounterparty: "/api/x402/precheck/counterparty",
   authorizeIntent: "/api/x402/authorize-intent",
-  verifyProof: "/api/x402/verify-proof",
   witnesses: "/api/network/witnesses",
   quorum: "/api/network/quorum/",
   jwks: "/.well-known/jwks.json",
   clearancePolicy: "/.well-known/x402-clearance-policy.json",
+  signers: "/.well-known/valid8-signers.json",
 } as const;
 
 /**
@@ -32,6 +37,21 @@ export const VALID8_MAX_RESPONSE_CHARS = 20000;
 export const VALID8_MAX_STRING_CHARS = 500;
 
 /**
+ * Maximum number of characters kept for a witness label
+ */
+export const VALID8_MAX_LABEL_CHARS = 80;
+
+/**
+ * Maximum number of URLs and hostnames kept from upstream data
+ */
+export const VALID8_MAX_URL_CHARS = 500;
+
+/**
+ * Maximum number of characters kept for a hostname
+ */
+export const VALID8_MAX_HOST_CHARS = 253;
+
+/**
  * User agent sent with each Valid8 request
  */
 export const VALID8_USER_AGENT = "coinbase-agentkit-valid8-provider";
@@ -47,21 +67,11 @@ export const BASE_CHAIN_ID = 8453;
 export const VALID8_MAX_BODY_CHARS = 1000000;
 
 /**
- * Maximum depth kept when sanitizing a response
- */
-export const VALID8_MAX_DEPTH = 8;
-
-/**
- * Maximum number of array items kept when sanitizing a response
+ * Maximum number of array items kept in display data
  */
 export const VALID8_MAX_ARRAY_ITEMS = 50;
 
 /**
- * Maximum number of object keys kept when sanitizing a response
+ * Maximum number of signature entries accepted in a quorum bundle
  */
-export const VALID8_MAX_OBJECT_KEYS = 50;
-
-/**
- * Object keys removed from any Valid8 response
- */
-export const VALID8_DROPPED_KEYS = ["eligibility", "tier", "apikey", "secret", "privatekey"];
+export const VALID8_MAX_SIGNATURE_ENTRIES = 50;

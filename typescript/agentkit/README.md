@@ -659,7 +659,7 @@ const agent = createAgent({
 </tr>
 <tr>
     <td width="200"><code>valid8_verify_proof</code></td>
-    <td width="768">Verifies a Valid8 signed liability artifact, an EIP-712 ClearancePass, or a valid8.quorum.v1 witness bundle. This action is free.</td>
+    <td width="768">Verifies a Valid8 signed liability artifact, an EIP-712 ClearancePass, or a valid8.quorum.v1 witness bundle locally in the agent process. Liability artifact Ed25519 signatures are checked with public keys fetched over HTTPS from <code>https://quicksilveralgo.com/.well-known/jwks.json</code>, quorum signatures with witness keys from <code>https://quicksilveralgo.com/api/network/witnesses</code>, and ClearancePass signatures against <code>https://quicksilveralgo.com/.well-known/valid8-signers.json</code>. The proof itself is not sent to Valid8. Because the public keys are fetched, this action makes a free read-only network request. All Valid8 actions return a defined set of fields. A valid signature on a HOLD or DENY decision is not an approval to pay.</td>
 </tr>
 <tr>
     <td width="200"><code>valid8_list_witnesses</code></td>

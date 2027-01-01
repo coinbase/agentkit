@@ -1,15 +1,12 @@
 import {
   VALID8_BASE_URL,
-  VALID8_DROPPED_KEYS,
   VALID8_MAX_ARRAY_ITEMS,
   VALID8_MAX_BODY_CHARS,
-  VALID8_MAX_DEPTH,
-  VALID8_MAX_OBJECT_KEYS,
   VALID8_MAX_RESPONSE_CHARS,
-  VALID8_MAX_STRING_CHARS,
   VALID8_REQUEST_TIMEOUT_MS,
   VALID8_USER_AGENT,
 } from "./constants";
+import { asAssetValue, asCaip2, asDecimal, asUrl } from "./fields";
 
 /**
  * Request options for a Valid8 HTTP call
@@ -31,115 +28,39 @@ export interface Valid8FetchResult {
 }
 
 /**
- * Checks if a character code is a control, zero-width, or bidi character
- *
- * @param code - The character code to check
- * @returns True when the character must be removed
- */
-const isUnsafeCode = (code: number): boolean =>
-  code <= 0x1f ||
-  (code >= 0x7f && code <= 0x9f) ||
-  (code >= 0x200b && code <= 0x200f) ||
-  (code >= 0x202a && code <= 0x202e) ||
-  (code >= 0x2060 && code <= 0x2069) ||
-  code === 0xfeff ||
-  (code >= 0xfff9 && code <= 0xffff);
-
-/**
- * Checks if a value is a plain object
+ * Checks if a value is a non-null object that is not an array
  *
  * @param value - The value to check
- * @returns True when the value is a non-null object that is not an array
+ * @returns True when the value is a record
  */
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * Removes unsafe characters from a string and caps its length
+ * Reads an own property from a record and ignores inherited keys
  *
- * @param value - The untrusted string
- * @returns The cleaned and capped string
+ * @param record - The record to read
+ * @param key - The property name
+ * @returns The own value, or undefined
  */
-const sanitizeString = (value: string): string => {
-  let cleaned = "";
-  for (let index = 0; index < value.length; index++) {
-    if (!isUnsafeCode(value.charCodeAt(index))) {
-      cleaned += value[index];
-    }
-    if (cleaned.length >= VALID8_MAX_STRING_CHARS) {
-      break;
-    }
-  }
-  return cleaned;
-};
+export const ownValue = (record: Record<string, unknown>, key: string): unknown =>
+  Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
 
 /**
- * Walks a value and removes unsafe keys, unsafe strings, and excess size
+ * Serializes a mapped result for the agent and replaces oversized output with a small local error
  *
- * @param value - The value to clean
- * @param depth - The current depth in the structure
- * @returns The cleaned value
- */
-const sanitizeValue = (value: unknown, depth: number): unknown => {
-  if (typeof value === "string") {
-    return sanitizeString(value);
-  }
-
-  if (value === null || typeof value === "number" || typeof value === "boolean") {
-    return value;
-  }
-
-  if (Array.isArray(value)) {
-    if (depth >= VALID8_MAX_DEPTH) {
-      return "[max depth reached]";
-    }
-
-    return value.slice(0, VALID8_MAX_ARRAY_ITEMS).map(item => sanitizeValue(item, depth + 1));
-  }
-
-  if (isRecord(value)) {
-    if (depth >= VALID8_MAX_DEPTH) {
-      return "[max depth reached]";
-    }
-
-    const result = Object.create(null) as Record<string, unknown>;
-    for (const key of Object.keys(value).slice(0, VALID8_MAX_OBJECT_KEYS)) {
-      if (VALID8_DROPPED_KEYS.includes(key.toLowerCase())) {
-        continue;
-      }
-
-      result[sanitizeString(key)] = sanitizeValue(value[key], depth + 1);
-    }
-    return result;
-  }
-
-  return null;
-};
-
-/**
- * Sanitizes untrusted data from the network before it is shown to the agent
- *
- * @param value - The untrusted value
- * @returns The sanitized value
- */
-export const sanitizeForAgent = (value: unknown): unknown => sanitizeValue(value, 0);
-
-/**
- * Serializes a value as JSON, sanitizes it, and caps the output size
- *
- * @param value - The value to serialize
+ * @param value - The already mapped value
  * @returns A JSON string for the agent
  */
 export const toAgentJson = (value: unknown): string => {
-  const sanitized = sanitizeForAgent(value);
-  const text = JSON.stringify(sanitized, null, 2) ?? "null";
+  const text = JSON.stringify(value, null, 2) ?? "null";
 
   if (text.length > VALID8_MAX_RESPONSE_CHARS) {
     return JSON.stringify(
       {
-        truncated: true,
-        message: "Valid8 response exceeded the output limit",
-        preview: text.slice(0, VALID8_MAX_RESPONSE_CHARS),
+        status: "error",
+        error: "output_too_large",
+        message: "The Valid8 result exceeded the output limit.",
       },
       null,
       2,
@@ -180,19 +101,22 @@ const resourceToEndpoint = (resource: unknown): string | null => {
   if (typeof resource === "string") {
     return resource;
   }
-  if (isRecord(resource) && typeof resource.url === "string") {
-    return resource.url;
+  if (isRecord(resource)) {
+    const url = ownValue(resource, "url");
+    if (typeof url === "string") {
+      return url;
+    }
   }
   return null;
 };
 
 /**
- * Builds a structured result for a paid endpoint response
+ * Builds a structured result for a paid endpoint response with validated fields only
  *
  * @param status - The HTTP status code
  * @param body - The parsed response body
  * @param decodedHeader - The decoded PAYMENT-REQUIRED header
- * @returns A sanitized payment_required result
+ * @returns A mapped payment_required result
  */
 export const summarizePaymentRequired = (
   status: number,
@@ -200,35 +124,61 @@ export const summarizePaymentRequired = (
   decodedHeader: Record<string, unknown> | null,
 ): Record<string, unknown> => {
   const headerAccepts =
-    decodedHeader && Array.isArray(decodedHeader.accepts) ? decodedHeader.accepts : null;
-  const bodyAccepts = isRecord(body) && Array.isArray(body.accepts) ? body.accepts : null;
+    decodedHeader && Array.isArray(ownValue(decodedHeader, "accepts"))
+      ? (ownValue(decodedHeader, "accepts") as unknown[])
+      : null;
+  const bodyAccepts =
+    isRecord(body) && Array.isArray(ownValue(body, "accepts"))
+      ? (ownValue(body, "accepts") as unknown[])
+      : null;
   const accepts = headerAccepts && headerAccepts.length > 0 ? headerAccepts : (bodyAccepts ?? []);
 
-  const paymentOptions = accepts
-    .filter(isRecord)
-    .slice(0, VALID8_MAX_ARRAY_ITEMS)
-    .map(option => ({
-      scheme: option.scheme ?? null,
-      network: option.network ?? null,
-      asset: option.asset ?? null,
-      amount: option.amount ?? option.maxAmountRequired ?? option.price ?? null,
-      payTo: option.payTo ?? null,
-    }));
+  const paymentOptions: Record<string, unknown>[] = [];
+  for (const rawOption of accepts) {
+    if (paymentOptions.length >= VALID8_MAX_ARRAY_ITEMS) {
+      break;
+    }
+    if (!isRecord(rawOption)) {
+      continue;
+    }
+    const scheme = ownValue(rawOption, "scheme") === "exact" ? "exact" : undefined;
+    const network = asCaip2(ownValue(rawOption, "network"));
+    const asset = asAssetValue(ownValue(rawOption, "asset"));
+    const payTo = asAssetValue(ownValue(rawOption, "payTo"));
+    let amount: string | undefined;
+    for (const key of ["amount", "maxAmountRequired", "price"]) {
+      const candidate = asDecimal(ownValue(rawOption, key));
+      if (candidate !== undefined) {
+        amount = candidate;
+        break;
+      }
+    }
+    if (
+      scheme === undefined ||
+      network === undefined ||
+      asset === undefined ||
+      amount === undefined ||
+      payTo === undefined
+    ) {
+      continue;
+    }
+    paymentOptions.push({ scheme, network, asset, amount, payTo });
+  }
 
+  const headerResource = decodedHeader ? ownValue(decodedHeader, "resource") : undefined;
+  const bodyResource = isRecord(body) ? ownValue(body, "resource") : undefined;
   const endpoint =
-    resourceToEndpoint(decodedHeader?.resource) ??
-    resourceToEndpoint(isRecord(body) ? body.resource : null);
+    asUrl(resourceToEndpoint(headerResource), true) ??
+    asUrl(resourceToEndpoint(bodyResource), true);
 
-  const summary = {
+  return {
     status: "payment_required",
     httpStatus: status,
     message:
       "This Valid8 endpoint is paid per call over x402 and this provider never pays. To obtain the result, the developer can register the Valid8 URL in x402ActionProvider registeredServices and call it with make_http_request and retry_http_request_with_x402.",
-    endpoint,
+    endpoint: endpoint ?? null,
     paymentOptions,
   };
-
-  return sanitizeForAgent(summary) as Record<string, unknown>;
 };
 
 /**
@@ -362,3 +312,116 @@ export const fetchValid8Json = async (
     clearTimeout(timer);
   }
 };
+
+/**
+ * Converts a request failure code into a structured agent result
+ *
+ * @param error - The failure code from the fetch helper
+ * @returns A structured error result with a local message
+ */
+export const fetchErrorToAgent = (error: string): Record<string, unknown> => {
+  if (error === "timeout") {
+    return { status: "timeout", message: "The Valid8 request timed out." };
+  }
+
+  if (error === "network_error") {
+    return {
+      status: "network_error",
+      message: "Could not reach Valid8. Check network access and try again.",
+    };
+  }
+
+  if (error === "response_too_large") {
+    return {
+      status: "error",
+      error: "response_too_large",
+      message: "The Valid8 response exceeded the input limit.",
+    };
+  }
+
+  if (error === "invalid_json") {
+    return {
+      status: "error",
+      error: "invalid_json",
+      message: "The Valid8 response was not valid JSON.",
+    };
+  }
+
+  return { status: "error", error, message: "The Valid8 request failed." };
+};
+
+/**
+ * Converts a non-success HTTP status into a structured agent result with a local message
+ *
+ * @param status - The HTTP status code
+ * @returns A structured error result
+ */
+export const httpStatusToAgent = (status: number): Record<string, unknown> => {
+  if (status === 400 || status === 422) {
+    return {
+      status: "invalid_input",
+      httpStatus: status,
+      message: "Valid8 rejected the request inputs.",
+    };
+  }
+
+  if (status === 429) {
+    return {
+      status: "rate_limited",
+      httpStatus: 429,
+      message: "Valid8 rate limit reached. Wait and try again.",
+    };
+  }
+
+  if (status >= 300 && status < 400) {
+    return {
+      status: "error",
+      error: "redirect_not_followed",
+      httpStatus: status,
+      message: "Valid8 returned a redirect and this provider does not follow redirects.",
+    };
+  }
+
+  return {
+    status: "error",
+    httpStatus: status,
+    message: "Valid8 returned an HTTP error.",
+  };
+};
+
+/**
+ * Builds the local result for an unexpected Valid8 response
+ *
+ * @param httpStatus - The HTTP status code
+ * @returns A structured error result with a local message
+ */
+export const unexpectedResponse = (httpStatus = 200): Record<string, unknown> => ({
+  status: "error",
+  error: "unexpected_response",
+  httpStatus,
+  message: "Valid8 returned an unexpected response.",
+});
+
+/**
+ * Builds a local error result with a fixed message
+ *
+ * @param error - The local error code
+ * @param message - The local message
+ * @returns A structured error result
+ */
+export const localError = (error: string, message: string): Record<string, unknown> => ({
+  status: "error",
+  error,
+  message,
+});
+
+/**
+ * Builds the constant result used when an action fails without a typed error
+ *
+ * @returns A structured error result with a local message
+ */
+export const localActionError = (): Record<string, unknown> => ({
+  status: "error",
+  error: "action_failed",
+  message: "The Valid8 action failed.",
+});
