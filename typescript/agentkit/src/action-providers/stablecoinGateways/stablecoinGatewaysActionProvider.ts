@@ -20,8 +20,11 @@ import {
   ScreenCryptoAddressSchema,
   type StablecoinGatewaysConfig,
 } from "./schemas";
+import { sanitizeEndpointBody, sanitizeErrorBody } from "./sanitize";
 import {
   buildGatewayUrl,
+  gatewayFetch,
+  gatewayRequestInit,
   jsonError,
   paymentTxHashFromResponse,
   readQuotedPayments,
@@ -36,9 +39,11 @@ const PAYMENT_NOTE =
  * StablecoinGatewaysActionProvider pays for pre-payment compliance lookups.
  *
  * Each action GETs a pay-per-call x402 v2 endpoint on api.stablecoingateways.com and,
- * when the quote is USDC on the wallet's Base network and within the per-call cap,
- * pays with the agent's own wallet. Quotes above the cap, or quotes with no USDC
- * option on that network, are refused before the wallet signs.
+ * when the quote is USDC on the wallet's Base network, uses the exact scheme, pays the
+ * pinned Stablecoin Gateways recipient, and is within the per-call cap, pays with the
+ * agent's own wallet. Quotes above the cap, quotes with no USDC option on that network,
+ * and quotes naming another scheme or recipient are refused before the wallet signs.
+ * Responses returned to the agent are allowlisted and cleaned.
  */
 export class StablecoinGatewaysActionProvider extends ActionProvider<EvmWalletProvider> {
   private readonly baseUrl: string;
@@ -57,10 +62,10 @@ export class StablecoinGatewaysActionProvider extends ActionProvider<EvmWalletPr
     try {
       parsed = new URL(baseUrl);
     } catch {
-      throw new Error(`baseUrl must be an absolute http(s) URL. Received "${baseUrl}".`);
+      throw new Error(`baseUrl must be an absolute https URL. Received "${baseUrl}".`);
     }
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      throw new Error(`baseUrl must use http or https. Received "${baseUrl}".`);
+    if (parsed.protocol !== "https:") {
+      throw new Error(`baseUrl must use https. Received "${baseUrl}".`);
     }
 
     const maxPaymentUsdc = config.maxPaymentUsdc ?? STABLECOIN_GATEWAYS_DEFAULT_MAX_PAYMENT_USDC;
@@ -180,10 +185,7 @@ export class StablecoinGatewaysActionProvider extends ActionProvider<EvmWalletPr
     const url = buildGatewayUrl(this.baseUrl, path, query);
 
     try {
-      const quoteResponse = await fetch(url, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-      });
+      const quoteResponse = await fetch(url, gatewayRequestInit());
       const quoteBody = await readResponseBody(quoteResponse);
 
       if (quoteResponse.status === 402) {
@@ -195,10 +197,15 @@ export class StablecoinGatewaysActionProvider extends ActionProvider<EvmWalletPr
         return jsonError(
           "Request failed",
           `The endpoint returned HTTP ${quoteResponse.status} before payment.`,
-          { status: quoteResponse.status, data: quoteBody },
+          { status: quoteResponse.status, data: sanitizeErrorBody(quoteBody) },
         );
       } else {
-        return JSON.stringify({ success: true, data: quoteBody, paymentTxHash: null });
+        // A free 200, for example a degraded answer when the EU or UK list is stale.
+        return JSON.stringify({
+          success: true,
+          data: sanitizeEndpointBody(path, quoteBody),
+          paymentTxHash: null,
+        });
       }
 
       const client = new x402Client();
@@ -213,6 +220,8 @@ export class StablecoinGatewaysActionProvider extends ActionProvider<EvmWalletPr
                   network: requirement.network,
                   asset: requirement.asset,
                   amount: requirement.amount,
+                  scheme: requirement.scheme,
+                  payTo: requirement.payTo,
                 },
               ],
               walletProvider,
@@ -221,24 +230,21 @@ export class StablecoinGatewaysActionProvider extends ActionProvider<EvmWalletPr
         ),
       );
 
-      const fetchWithPayment = wrapFetchWithPayment(fetch, client);
-      const paidResponse = await fetchWithPayment(url, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-      });
+      const fetchWithPayment = wrapFetchWithPayment(gatewayFetch, client);
+      const paidResponse = await fetchWithPayment(url, gatewayRequestInit());
       const paidBody = await readResponseBody(paidResponse);
 
       if (paidResponse.status !== 200) {
         return jsonError(
           "Request failed",
           `The endpoint returned HTTP ${paidResponse.status}. Payment was not treated as settled.`,
-          { status: paidResponse.status, data: paidBody },
+          { status: paidResponse.status, data: sanitizeErrorBody(paidBody) },
         );
       }
 
       return JSON.stringify({
         success: true,
-        data: paidBody,
+        data: sanitizeEndpointBody(path, paidBody),
         paymentTxHash: paymentTxHashFromResponse(paidResponse),
       });
     } catch (error) {

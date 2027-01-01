@@ -86,6 +86,7 @@ export const ScreenCryptoAddressSchema = z
   .object({
     address: addressSchema,
   })
+  .strip()
   .describe(
     "Wallet address to check against OFAC's published list of sanctioned digital currency addresses",
   );
@@ -105,6 +106,7 @@ export const CounterpartyCheckSchema = z
       .nullish()
       .describe("Crypto wallet address to check against OFAC. Optional."),
   })
+  .strip()
   .refine(
     value => [value.name, value.domain, value.lei, value.address].some(field => Boolean(field)),
     {
@@ -128,4 +130,5 @@ export const MerchantCheckSchema = z
     lei: leiSchema.nullish().describe("LEI to look up directly. Optional."),
     country: countrySchema.nullish().describe("Country filter for LEI matches. Optional."),
   })
+  .strip()
   .describe("Neutral facts about a merchant before paying it. Domain is required.");

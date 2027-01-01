@@ -21,8 +21,11 @@ const provider = stablecoinGatewaysActionProvider({
 
 Before the wallet signs, the provider reads the unpaid `402` quote and refuses the call when:
 
-- the USDC amount on the wallet's network is above `maxPaymentUsdc`, or
-- that network has no USDC option (other assets in the same quote, such as XRP, are not paid).
+- the USDC amount on the wallet's network is above `maxPaymentUsdc`,
+- that network has no USDC option (other assets in the same quote, such as XRP, are not paid), or
+- the USDC option does not use the `exact` scheme or does not pay the pinned Stablecoin Gateways `payTo` address for that network (Base mainnet `0x39BF4378b74f9E19c5113b00b01f57d94537bad1`, Base Sepolia `0x3177FA489523ddF60f293898f7Ee5912576f3d9b`). The recipient is pinned and cannot be changed through configuration.
+
+`baseUrl` must use `https://`. Requests refuse redirects, time out after 30 seconds, and bodies larger than 512 KiB are refused. The JSON returned to the agent keeps only known fields for each endpoint, with strings cleaned and capped.
 
 USDC is settled on Base mainnet (`eip155:8453`) through the Coinbase CDP x402 facilitator. Base Sepolia (`eip155:84532`) is accepted for testing. The provider only supports `base-mainnet` and `base-sepolia`.
 
@@ -48,7 +51,7 @@ A successful payment returns JSON:
 }
 ```
 
-`data` is the endpoint body. `paymentTxHash` is the `transaction` field of the `PAYMENT-RESPONSE` header.
+`data` is the endpoint body, limited to known fields. `paymentTxHash` is the `transaction` field of the `PAYMENT-RESPONSE` header.
 
 ## Networks
 

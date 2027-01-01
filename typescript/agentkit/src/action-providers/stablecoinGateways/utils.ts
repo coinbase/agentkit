@@ -1,5 +1,11 @@
 import { EvmWalletProvider } from "../../wallet-providers";
-import { getX402Networks, isUsdcAsset, validatePaymentLimit } from "../x402/utils";
+import { getNetworkId, getX402Networks, isUsdcAsset, validatePaymentLimit } from "../x402/utils";
+import {
+  STABLECOIN_GATEWAYS_MAX_RESPONSE_BYTES,
+  STABLECOIN_GATEWAYS_PAYMENT_SCHEME,
+  STABLECOIN_GATEWAYS_PAY_TO,
+  STABLECOIN_GATEWAYS_REQUEST_TIMEOUT_MS,
+} from "./constants";
 
 /**
  * One payment option parsed from an x402 402 response.
@@ -13,6 +19,10 @@ export interface QuotedPayment {
   amount?: string;
   /** v1 atomic amount. */
   maxAmountRequired?: string;
+  /** Payment scheme, for example "exact". */
+  scheme?: string;
+  /** Recipient address named by the quote. */
+  payTo?: string;
 }
 
 /**
@@ -45,13 +55,124 @@ export function buildGatewayUrl(
 }
 
 /**
+ * Thrown when a response body is larger than the configured cap.
+ */
+export class ResponseTooLargeError extends Error {
+  /**
+   * Creates the error.
+   *
+   * @param maxBytes - The cap that was exceeded.
+   */
+  constructor(maxBytes: number) {
+    super(`The API response body is larger than ${maxBytes} bytes, so it was not read.`);
+    this.name = "ResponseTooLargeError";
+  }
+}
+
+/**
+ * Reads a response body as text without buffering more than `maxBytes`.
+ * Uses the body stream when the runtime exposes one, and falls back to `text()`.
+ *
+ * @param response - The fetch response.
+ * @param maxBytes - Largest body accepted, in bytes.
+ * @returns The decoded body text.
+ */
+async function readTextCapped(response: Response, maxBytes: number): Promise<string> {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new ResponseTooLargeError(maxBytes);
+  }
+
+  const stream = response.body;
+  if (!stream || typeof stream.getReader !== "function") {
+    const text = await response.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new ResponseTooLargeError(maxBytes);
+    }
+    return text;
+  }
+
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new ResponseTooLargeError(maxBytes);
+      }
+      chunks.push(value);
+    }
+  }
+  const joined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8").decode(joined);
+}
+
+/**
+ * Request options used for every call to the API: redirects are refused and each
+ * request has a timeout.
+ *
+ * @returns Fetch options.
+ */
+export function gatewayRequestInit(): RequestInit {
+  return {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    redirect: "error",
+    signal: AbortSignal.timeout(STABLECOIN_GATEWAYS_REQUEST_TIMEOUT_MS),
+  };
+}
+
+/**
+ * `fetch` wrapper for the x402 payment client, which makes its own requests.
+ * It refuses redirects, applies the timeout, and caps the body size before the
+ * client reads the body.
+ *
+ * @param input - Request URL or Request.
+ * @param init - Request options from the caller.
+ * @returns The response, with a body no larger than the cap.
+ */
+export const gatewayFetch: typeof fetch = async (input, init) => {
+  const response = await fetch(input, {
+    ...init,
+    redirect: "error",
+    signal: init?.signal ?? AbortSignal.timeout(STABLECOIN_GATEWAYS_REQUEST_TIMEOUT_MS),
+  });
+  const text = await readTextCapped(response, STABLECOIN_GATEWAYS_MAX_RESPONSE_BYTES);
+  const headers = new Headers();
+  response.headers.forEach((value, key) => {
+    // The body is decoded already, so length and encoding headers no longer describe it.
+    if (key !== "content-length" && key !== "content-encoding") {
+      headers.set(key, value);
+    }
+  });
+  const nullBody = response.status === 204 || response.status === 205 || response.status === 304;
+  return new Response(nullBody ? null : text, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+};
+
+/**
  * Reads a response body, parsing JSON when the payload is JSON.
+ * Bodies larger than `STABLECOIN_GATEWAYS_MAX_RESPONSE_BYTES` are refused.
  *
  * @param response - The fetch response.
  * @returns The parsed JSON value, the raw text, or null when the body is empty.
  */
 export async function readResponseBody(response: Response): Promise<unknown> {
-  const text = await response.text();
+  const text = await readTextCapped(response, STABLECOIN_GATEWAYS_MAX_RESPONSE_BYTES);
   if (!text) {
     return null;
   }
@@ -108,6 +229,8 @@ function asQuotedPayments(value: unknown): QuotedPayment[] | null {
     options.push({
       network: record.network,
       asset: record.asset,
+      scheme: typeof record.scheme === "string" ? record.scheme : undefined,
+      payTo: typeof record.payTo === "string" ? record.payTo : undefined,
       amount: typeof record.amount === "string" ? record.amount : undefined,
       maxAmountRequired:
         typeof record.maxAmountRequired === "string" ? record.maxAmountRequired : undefined,
@@ -154,7 +277,32 @@ export function atomicPaymentAmount(option: QuotedPayment): string | undefined {
 }
 
 /**
- * Selects the first USDC option on the wallet's network and applies the per-call cap.
+ * Returns true when the option uses the pinned scheme and pays the pinned
+ * Stablecoin Gateways recipient for the wallet's network.
+ *
+ * @param option - A quoted payment option.
+ * @param walletProvider - The wallet that would pay.
+ * @returns True when scheme and payTo match the pinned values.
+ */
+export function isPinnedGatewayPayment(
+  option: QuotedPayment,
+  walletProvider: EvmWalletProvider,
+): boolean {
+  const networkId = walletProvider.getNetwork().networkId;
+  const expected = networkId ? STABLECOIN_GATEWAYS_PAY_TO[networkId] : undefined;
+  if (!expected || option.scheme !== STABLECOIN_GATEWAYS_PAYMENT_SCHEME || !option.payTo) {
+    return false;
+  }
+  // The option's network must also be the wallet's own network.
+  if (getNetworkId(option.network) !== networkId) {
+    return false;
+  }
+  return option.payTo.toLowerCase() === expected.toLowerCase();
+}
+
+/**
+ * Selects the first USDC option on the wallet's network that uses the "exact" scheme
+ * and pays the pinned Stablecoin Gateways `payTo`, then applies the per-call cap.
  * This does not sign. Callers must refuse when `ok` is false before creating a signer.
  *
  * Non-USDC options in the same 402 (the live API also offers XRP) are ignored.
@@ -184,7 +332,19 @@ export function selectUsdcPayment(
     };
   }
 
-  const amount = atomicPaymentAmount(usdcOptions[0]);
+  const pinnedOptions = usdcOptions.filter(option =>
+    isPinnedGatewayPayment(option, walletProvider),
+  );
+  if (pinnedOptions.length === 0) {
+    return {
+      ok: false,
+      message: "Unexpected payment recipient or scheme",
+      details:
+        "The USDC quote does not use the exact scheme with the pinned Stablecoin Gateways payTo address for this network, so no payment was signed.",
+    };
+  }
+
+  const amount = atomicPaymentAmount(pinnedOptions[0]);
   if (!amount) {
     return {
       ok: false,
@@ -234,7 +394,7 @@ export function paymentTxHashFromResponse(response: Response): string | null {
   try {
     const decoded = decodeBase64Json(header) as { transaction?: unknown; txHash?: unknown };
     const hash = decoded.transaction ?? decoded.txHash;
-    return typeof hash === "string" && hash.length > 0 ? hash : null;
+    return typeof hash === "string" && /^[A-Za-z0-9]{1,128}$/.test(hash) ? hash : null;
   } catch {
     return null;
   }
