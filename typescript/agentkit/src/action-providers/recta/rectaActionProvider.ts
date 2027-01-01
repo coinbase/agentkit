@@ -7,6 +7,9 @@ import { sanitizeOnchainMetadata } from "../../utils";
 import { RectaCompareRouteSchema, RectaCorridorSchema } from "./schemas";
 import {
   RECTA_API_URL,
+  RECTA_ASSETS,
+  RECTA_BASELINE_PROVIDERS,
+  RECTA_COMPARED_ROUTES,
   RECTA_COMPARE_TIMEOUT_MS,
   RECTA_DESTINATION_NETWORKS,
   RECTA_FEE_BPS,
@@ -16,6 +19,10 @@ import {
 } from "./constants";
 
 type Json = Record<string, unknown>;
+type Corridor = Record<
+  "source_network" | "source_asset" | "destination_network" | "destination_asset",
+  string
+>;
 
 /** A reply from Recta's API, parsed as a JSON object. */
 interface RectaReply {
@@ -24,29 +31,50 @@ interface RectaReply {
   readonly json: Json;
 }
 
-const MAX_MESSAGE_LENGTH = 300;
+const MAX_ERROR_LENGTH = 300;
 const MAX_LIST_LENGTH = 50;
-const NAME = /^[a-z0-9_]{1,40}$/;
-const CODE = /^[A-Za-z0-9_]{1,64}$/;
-const FIELD = /^[a-z0-9_.]{1,80}$/;
+const MAX_VALID_FOR_SECONDS = 3600;
+const CODE = /^[A-Z][A-Z0-9_]{0,47}$/;
+const FIELD =
+  /^(schema|source_network|source_asset|destination_network|destination_asset|amount|sender|recipient|baseline_provider|constraints\.[a-z_]{1,40}|execution_authority\.[a-z_]{1,40})$/;
 const ADDRESS = /^0x[a-fA-F0-9]{40}$/;
 const DIGITS = /^\d{1,30}$/;
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const DESTINATIONS: ReadonlySet<string> = new Set(RECTA_DESTINATION_NETWORKS);
+const ASSETS: ReadonlySet<string> = new Set(RECTA_ASSETS);
+const COMPARED_ROUTES: ReadonlySet<string> = new Set(RECTA_COMPARED_ROUTES);
+const BASELINES: ReadonlySet<string> = new Set(RECTA_BASELINE_PROVIDERS);
+const NOT_COVERED_REASONS: ReadonlySet<string> = new Set([
+  "SAME_CHAIN_NOT_SUPPORTED",
+  "CORRIDOR_NOT_COVERED",
+]);
+const UNVERIFIED_AXES: ReadonlySet<string> = new Set(["INSUFFICIENT_DATA", "ABSTAIN"]);
 const TRIAL_OUTCOMES: ReadonlySet<string> = new Set([
   "SAVING_FOUND",
   "NO_SAVING",
   "NOT_PROVEN",
   "NO_SAVING_EXPECTED",
 ]);
+/** On BNB Chain the only USDC and USDT are Binance-Peg, and Recta names them so. */
+const BNB_CHAIN_ASSET: Readonly<Record<string, string>> = {
+  USDC: "USDC_BINANCE_PEG",
+  USDT: "USDT_BINANCE_PEG",
+};
+/** Fixed text for the refusals an agent can act on; no free text from the API reaches the model. */
+const REFUSAL_HINTS: Readonly<Record<string, string>> = {
+  TRIAL_LIMIT_REACHED:
+    "Free comparisons are limited to 3 a day per IP address. Try again tomorrow.",
+  TRIAL_BUSY: "Recta is busy with another request. Try again after retry_after_seconds.",
+  REQUEST_RATE_LIMITED: "Too many requests. Try again in a minute.",
+};
 
 /**
  * RectaActionProvider gives an agent a free second opinion on a cross-chain stablecoin transfer before it sends it:
  * whether Recta can prove a cheaper route than the one the agent would use, at the same chain state.
  *
  * It only reads: it never signs and never sends a transaction, and it needs no API key. Recta's answers are treated
- * as untrusted: each action returns only an allowlist of typed fields, checks them against what the agent asked, and
- * sanitizes every string from the API before it reaches the model.
+ * as untrusted: each action returns only an allowlist of typed fields, each checked against a closed set or a strict
+ * pattern and against what the agent asked. No free text from the API reaches the model.
  */
 export class RectaActionProvider extends ActionProvider<EvmWalletProvider> {
   /**
@@ -70,7 +98,7 @@ This tool checks whether Recta covers a cross-chain stablecoin transfer from the
 routes (bridges) it compares. Free, unsigned, and it moves nothing.
 
 Use it before compare_bridge_route. The answer lists the routes the agent can declare as its baseline
-(declarable_baselines) and the contracts a Recta route would touch. It never reveals a route, quote or saving.
+(declarable_baselines). It never reveals a route, quote or saving.
 `,
     schema: RectaCorridorSchema,
   })
@@ -86,29 +114,21 @@ Use it before compare_bridge_route. The answer lists the routes the agent can de
       );
       if (!reply.ok) return JSON.stringify(refusalOf(reply));
       const body = reply.json;
+      checkCorridor(body.corridor, corridor);
+      const covered = body.covered === true;
       return JSON.stringify({
-        covered: body.covered === true,
-        corridor: answeredCorridorOf(body.corridor, corridor),
-        ...optional("reason", codeOf(body.reason)),
-        ...optional(
-          "providers_compared",
-          listOf(body.providers_compared, v => matchOf(v, NAME)),
-        ),
-        ...optional("declarable_baselines", listOf(body.declarable_baselines, declarableOf)),
-        ...optional(
-          "covered_from_same_origin",
-          listOf(body.covered_from_same_origin, v => {
-            const d = objectOf(v);
-            const network = matchOf(d?.destination_network, NAME);
-            // Only destinations this provider can ask about.
-            if (!DESTINATIONS.has(network ?? "")) return undefined;
-            const asset = codeOf(d?.destination_asset);
-            return network && asset
-              ? { destination_network: network, destination_asset: asset }
-              : undefined;
-          }),
-        ),
-        ...optional("contracts_touched", contractsOf(body.contracts_touched)),
+        covered,
+        corridor,
+        ...(covered
+          ? {
+              providers_compared:
+                listOf(body.providers_compared, v => oneOf(v, COMPARED_ROUTES)) ?? [],
+              declarable_baselines: listOf(body.declarable_baselines, declarableOf) ?? [],
+            }
+          : {
+              ...optional("reason", oneOf(body.reason, NOT_COVERED_REASONS)),
+              covered_from_same_origin: listOf(body.covered_from_same_origin, destinationOf) ?? [],
+            }),
       });
     } catch (error) {
       return `Error reading Recta: ${errorText(error)}`;
@@ -142,10 +162,11 @@ amount range. It is a past frequency from Recta's own recorded decisions, not a 
       );
       if (!reply.ok) return JSON.stringify(refusalOf(reply));
       const body = reply.json;
+      checkCorridor(body.corridor, corridor);
       const total = objectOf(body.total);
       return JSON.stringify({
         covered: body.covered === true,
-        corridor: answeredCorridorOf(body.corridor, corridor),
+        corridor,
         total: { decisions: countOf(total?.decisions), with_saving: countOf(total?.with_saving) },
         rows:
           listOf(body.rows, v => {
@@ -192,8 +213,8 @@ It takes the following inputs:
 - baselineProvider: the route the agent would actually use without Recta (e.g. 'stargate_v2', 'across', 'lifi')
 - recipient: (Optional) who receives the funds, defaults to the wallet address
 
-The answer says whether a saving was found, its lower bound in USDC and Recta's fee: exactly 5% of that saving, charged
-only if the agent then executes Recta's route. No saving means nothing is owed and the agent keeps its own route.
+The answer says whether a saving was found and its lower bound in USDC. Recta's fee is exactly 5% of the saving
+verified on chain after the agent executes Recta's route; nothing without a saving, and the agent keeps its own route.
 It names no route; to get and execute one, the agent signs a request with @recta/client or the @recta/mcp server.
 Limited to 3 calls a day per IP address.
 `,
@@ -207,7 +228,12 @@ Limited to 3 calls a day per IP address.
       const corridor = this.corridorOf(walletProvider, args);
       const sender = walletProvider.getAddress();
       if (!ADDRESS.test(sender)) throw new Error("the wallet address is not an EVM address");
-      const fees = await walletProvider.getPublicClient().estimateFeesPerGas();
+      let fees: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint };
+      try {
+        fees = await walletProvider.getPublicClient().estimateFeesPerGas();
+      } catch {
+        throw new Error("the wallet could not read the source chain's gas fees");
+      }
 
       // Built here from the agent's own arguments and wallet only: nothing Recta returns can change what is asked.
       const request = {
@@ -235,7 +261,7 @@ Limited to 3 calls a day per IP address.
         JSON.stringify(request),
       );
       if (!reply.ok) return JSON.stringify(refusalOf(reply));
-      return JSON.stringify(trialAnswerOf(reply.json, args.baselineProvider));
+      return JSON.stringify(trialAnswerOf(reply.json, args.baselineProvider, args.amount));
     } catch (error) {
       return `Error comparing the route with Recta: ${errorText(error)}`;
     }
@@ -250,7 +276,7 @@ Limited to 3 calls a day per IP address.
   supportsNetwork = (network: Network): boolean =>
     network.protocolFamily === "evm" &&
     network.chainId !== undefined &&
-    RECTA_NETWORK_BY_CHAIN_ID[network.chainId] !== undefined;
+    hasOwn(RECTA_NETWORK_BY_CHAIN_ID, network.chainId);
 
   /**
    * The corridor the agent asked about, from the wallet's network.
@@ -264,12 +290,12 @@ Limited to 3 calls a day per IP address.
   private corridorOf(
     walletProvider: EvmWalletProvider,
     args: { destinationNetwork: string; asset: string },
-  ): Record<
-    "source_network" | "source_asset" | "destination_network" | "destination_asset",
-    string
-  > {
+  ): Corridor {
     const chainId = walletProvider.getNetwork().chainId;
-    const sourceNetwork = chainId === undefined ? undefined : RECTA_NETWORK_BY_CHAIN_ID[chainId];
+    const sourceNetwork =
+      chainId !== undefined && hasOwn(RECTA_NETWORK_BY_CHAIN_ID, chainId)
+        ? RECTA_NETWORK_BY_CHAIN_ID[chainId]
+        : undefined;
     if (sourceNetwork === undefined)
       throw new Error(`Recta routes cannot start on chain ${chainId}`);
     return {
@@ -355,22 +381,25 @@ async function readCapped(response: Response, maxBytes: number): Promise<string>
  *
  * @param body - Recta's answer.
  * @param baselineProvider - The route the agent declared.
+ * @param amount - The amount the agent asked about, in whole units.
  * @returns The typed answer for the agent.
  */
-function trialAnswerOf(body: Json, baselineProvider: string): Json {
-  const outcome = typeof body.outcome === "string" ? body.outcome : undefined;
-  if (outcome === undefined || !TRIAL_OUTCOMES.has(outcome)) {
-    throw new Error("Recta's answer has no known outcome");
-  }
+function trialAnswerOf(body: Json, baselineProvider: string, amount: string): Json {
+  const outcome = oneOf(body.outcome, TRIAL_OUTCOMES);
+  if (outcome === undefined) throw new Error("Recta's answer has no known outcome");
   if (body.baseline_provider !== baselineProvider) {
     throw new Error("Recta's answer is for another route than the one declared");
   }
+  const validFor = countOf(body.valid_for_seconds);
   const common = {
     outcome,
     baseline_provider: baselineProvider,
     billable: false,
     ...optional("observed_at", matchOf(body.observed_at, ISO_TIME)),
-    ...optional("valid_for_seconds", countOf(body.valid_for_seconds)),
+    ...optional(
+      "valid_for_seconds",
+      validFor !== undefined && validFor <= MAX_VALID_FOR_SECONDS ? validFor : undefined,
+    ),
   };
   if (outcome === "SAVING_FOUND") {
     const saving = atomicOf(body.saving_usdc_atomic);
@@ -378,6 +407,8 @@ function trialAnswerOf(body: Json, baselineProvider: string): Json {
     if (saving === undefined || fee === undefined || saving <= 0n) {
       throw new Error("Recta's answer has no valid saving");
     }
+    // A saving cannot exceed the amount moved (stablecoins, 6 decimals).
+    if (saving > atomicAmountOf(amount)) throw new Error("Recta's saving exceeds the amount moved");
     // Recta's fee is exactly 5 % of the saving: an answer that says otherwise is not passed on.
     if (fee !== (saving * RECTA_FEE_BPS) / 10_000n) {
       throw new Error("Recta's fee in the answer is not 5 % of its saving");
@@ -388,7 +419,7 @@ function trialAnswerOf(body: Json, baselineProvider: string): Json {
       recta_fee_usdc: usdcOf(fee),
       you_keep_usdc: usdcOf(saving - fee),
       route: "withheld",
-      note: "The saving is a lower bound over the declared route. Recta's fee is 5 % of the saving verified on chain after the agent executes Recta's route, nothing if none. To get the route, sign the same request with @recta/client or @recta/mcp.",
+      note: "The saving is a lower bound over the declared route. Recta's fee is 5 % of the saving verified on chain after the agent executes Recta's route, nothing if none. To get the route, sign this transfer with @recta/client or @recta/mcp.",
     };
   }
   if (outcome === "NOT_PROVEN") {
@@ -399,7 +430,10 @@ function trialAnswerOf(body: Json, baselineProvider: string): Json {
         "unverified",
         unverified === undefined
           ? undefined
-          : { reason: codeOf(unverified.reason) ?? null, axis: codeOf(unverified.axis) ?? null },
+          : {
+              reason: codeOf(unverified.reason) ?? null,
+              axis: oneOf(unverified.axis, UNVERIFIED_AXES) ?? null,
+            },
       ),
       note: "Recta could not prove a saving or its absence at this chain state; no saving is claimed and nothing is owed.",
     };
@@ -411,85 +445,96 @@ function trialAnswerOf(body: Json, baselineProvider: string): Json {
 }
 
 /**
- * The allowlisted fields of a refusal (any non-2xx answer).
+ * The allowlisted fields of a refusal (any non-2xx answer). Its free-text message is left out.
  *
  * @param reply - Recta's reply.
  * @returns The typed refusal for the agent.
  */
 function refusalOf(reply: RectaReply): Json {
   const body = reply.json;
+  const reasonCode = codeOf(body.reason_code) ?? "UNKNOWN";
   return {
     status: "REFUSED",
     http_status: reply.status,
-    reason_code: codeOf(body.reason_code) ?? "UNKNOWN",
+    reason_code: reasonCode,
     ...optional("field", matchOf(body.field, FIELD)),
-    ...optional("message", textOf(body.message)),
     ...optional("retryable", typeof body.retryable === "boolean" ? body.retryable : undefined),
     ...optional("retry_after_seconds", countOf(body.retry_after_seconds)),
+    ...optional("hint", hasOwn(REFUSAL_HINTS, reasonCode) ? REFUSAL_HINTS[reasonCode] : undefined),
   };
 }
 
 /**
- * The corridor Recta says it answered for, or the one asked when its answer does not name a valid one.
+ * Checks that an answer is for the corridor asked. Recta names plain USDC and USDT on BNB Chain by their Binance-Peg
+ * keys; any other difference is refused.
  *
  * @param value - The answer's corridor.
  * @param asked - The corridor asked.
- * @returns The corridor.
  */
-function answeredCorridorOf(value: unknown, asked: Record<string, string>): Record<string, string> {
+function checkCorridor(value: unknown, asked: Corridor): void {
   const c = objectOf(value);
-  const out: Record<string, string> = {};
-  for (const key of Object.keys(asked)) {
-    const v = key.endsWith("_network") ? matchOf(c?.[key], NAME) : codeOf(c?.[key]);
-    out[key] = v ?? asked[key];
+  const sameAsset = (side: "source" | "destination") => {
+    const got = c?.[`${side}_asset`];
+    const want = asked[`${side}_asset`];
+    return (
+      got === want ||
+      (asked[`${side}_network`] === "bnb_chain" &&
+        hasOwn(BNB_CHAIN_ASSET, want) &&
+        got === BNB_CHAIN_ASSET[want])
+    );
+  };
+  if (
+    c?.source_network !== asked.source_network ||
+    c?.destination_network !== asked.destination_network ||
+    !sameAsset("source") ||
+    !sameAsset("destination")
+  ) {
+    throw new Error("Recta's answer is for another corridor than the one asked");
   }
-  return out;
 }
 
 /**
- * One declarable baseline.
+ * One declarable baseline this provider can send: a known route that needs nothing more.
  *
  * @param value - The raw entry.
  * @returns The typed entry, or undefined.
  */
 function declarableOf(value: unknown): Json | undefined {
   const d = objectOf(value);
-  const provider = matchOf(d?.baseline_provider, NAME);
-  if (provider === undefined) return undefined;
+  const provider = oneOf(d?.baseline_provider, BASELINES);
+  if (provider === undefined || d?.requires !== undefined) return undefined;
   return {
     baseline_provider: provider,
-    ...optional("requires", codeOf(d?.requires)),
     ...optional("baseline_only", d?.baseline_only === true ? true : undefined),
   };
 }
 
 /**
- * The contracts a Recta route on the corridor would touch.
+ * One destination covered from the same origin that this provider can ask about.
  *
- * @param value - The raw `contracts_touched`.
- * @returns The typed contracts, or undefined.
+ * @param value - The raw entry.
+ * @returns The typed entry, or undefined.
  */
-function contractsOf(value: unknown): Json | undefined {
-  const c = objectOf(value);
-  if (c === undefined) return undefined;
-  return {
-    approvals:
-      listOf(c.approvals, v => {
-        const a = objectOf(v);
-        const asset = codeOf(a?.asset);
-        const token = matchOf(a?.token, ADDRESS);
-        const spenders = listOf(a?.spenders, s => matchOf(s, ADDRESS));
-        return asset && token && spenders ? { asset, token, spenders } : undefined;
-      }) ?? [],
-    call_targets:
-      listOf(c.call_targets, v => {
-        const t = objectOf(v);
-        const address = matchOf(t?.address, ADDRESS);
-        return address
-          ? { address, protocols: listOf(t?.protocols, p => matchOf(p, NAME)) ?? [] }
-          : undefined;
-      }) ?? [],
-  };
+function destinationOf(value: unknown): Json | undefined {
+  const d = objectOf(value);
+  const network = oneOf(d?.destination_network, DESTINATIONS);
+  const asset = d?.destination_asset;
+  if (network === undefined || typeof asset !== "string") return undefined;
+  const known =
+    ASSETS.has(asset) ||
+    (network === "bnb_chain" && Object.values(BNB_CHAIN_ASSET).includes(asset));
+  return known ? { destination_network: network, destination_asset: asset } : undefined;
+}
+
+/**
+ * Whether a record has a key of its own (not one inherited from Object).
+ *
+ * @param record - The record.
+ * @param key - The key.
+ * @returns True if the key is the record's own.
+ */
+function hasOwn(record: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(record, key);
 }
 
 /**
@@ -520,6 +565,17 @@ function listOf<T>(value: unknown, entryOf: (v: unknown) => T | undefined): T[] 
 }
 
 /**
+ * A string from a closed set, or undefined.
+ *
+ * @param value - The value.
+ * @param allowed - The allowed strings.
+ * @returns The string, or undefined.
+ */
+function oneOf(value: unknown, allowed: ReadonlySet<string>): string | undefined {
+  return typeof value === "string" && allowed.has(value) ? value : undefined;
+}
+
+/**
  * A string that matches a pattern, or undefined.
  *
  * @param value - The value.
@@ -531,7 +587,7 @@ function matchOf(value: unknown, pattern: RegExp): string | undefined {
 }
 
 /**
- * An upper-case code such as a reason code or an asset, or undefined.
+ * An upper-case code such as a reason code, or undefined.
  *
  * @param value - The value.
  * @returns The code, or undefined.
@@ -561,6 +617,17 @@ function atomicOf(value: unknown): bigint | undefined {
 }
 
 /**
+ * A whole-unit amount (at most 6 decimals, as the schema allows) in atomic units.
+ *
+ * @param amount - The amount.
+ * @returns The amount in atomic units.
+ */
+function atomicAmountOf(amount: string): bigint {
+  const [whole, fraction = ""] = amount.split(".");
+  return BigInt(whole) * 1_000_000n + BigInt(fraction.padEnd(6, "0"));
+}
+
+/**
  * USDC atomic units as a decimal string of whole units.
  *
  * @param atomic - The amount in atomic units.
@@ -570,18 +637,6 @@ function usdcOf(atomic: bigint): string {
   const whole = atomic / 1_000_000n;
   const fraction = (atomic % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
   return fraction === "" ? whole.toString() : `${whole}.${fraction}`;
-}
-
-/**
- * Free text from Recta, sanitized and capped, or undefined.
- *
- * @param value - The value.
- * @returns The sanitized text, or undefined.
- */
-function textOf(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const text = sanitizeOnchainMetadata(value, MAX_MESSAGE_LENGTH);
-  return text === "" ? undefined : text;
 }
 
 /**
@@ -596,15 +651,19 @@ function optional<K extends string, V>(key: K, value: V | undefined): { [P in K]
 }
 
 /**
- * A short description of an error raised by this provider or by fetch.
+ * A short, sanitized description of an error raised by this provider or by fetch.
  *
  * @param error - The error.
  * @returns The description.
  */
 function errorText(error: unknown): string {
-  if (error instanceof Error && error.name === "TimeoutError")
-    return "Recta did not answer in time";
-  return error instanceof Error ? error.message : String(error);
+  const e =
+    typeof error === "object" && error !== null
+      ? (error as { name?: unknown; message?: unknown })
+      : undefined;
+  if (e?.name === "TimeoutError") return "Recta did not answer in time";
+  const message = typeof e?.message === "string" ? e.message : String(error);
+  return sanitizeOnchainMetadata(message, MAX_ERROR_LENGTH);
 }
 
 export const rectaActionProvider = () => new RectaActionProvider();

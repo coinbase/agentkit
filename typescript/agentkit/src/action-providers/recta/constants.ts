@@ -49,6 +49,21 @@ export const RECTA_DESTINATION_NETWORKS = [
 export const RECTA_ASSETS = ["USDC", "USDT", "USDG"] as const;
 
 /**
+ * Routes Recta compares on its corridors.
+ */
+export const RECTA_COMPARED_ROUTES = [
+  "across",
+  "cctp_v2_fast",
+  "cctp_v2_standard",
+  "debridge_dln",
+  "lifi",
+  "relay",
+  "stargate_v2",
+  "usdg_oft",
+  "usdt0",
+] as const;
+
+/**
  * Routes an agent can declare as the one it would use without Recta.
  */
 export const RECTA_BASELINE_PROVIDERS = [

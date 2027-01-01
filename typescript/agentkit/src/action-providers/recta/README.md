@@ -7,8 +7,9 @@ one the agent would use, at the same chain state?
 The provider only reads. It never signs and never sends a transaction, and it needs no API key.
 
 Recta's answers are handled as untrusted input: every call has a timeout, refuses redirects and caps the answer's size;
-a non-2xx answer is returned as a refusal; each action returns only an allowlist of typed fields, with free text
-sanitized; and the comparison request is built from the agent's own arguments only.
+a non-2xx answer is returned as a typed refusal; each action returns only an allowlist of typed fields, each checked
+against a closed set or a strict pattern and against what the agent asked, and no free text from the API reaches the
+model. The comparison request is built from the agent's own arguments only.
 
 ## Directory Structure
 
@@ -25,7 +26,7 @@ recta/
 ## Actions
 
 - `check_route_coverage`: whether Recta covers a corridor from the wallet's network, and which routes it compares.
-- `get_route_saving_odds`: how often Recta's recorded decisions found a saving against each route on that corridor.
+- `get_route_saving_odds`: how often Recta's recorded decisions found a saving on that corridor, by amount range.
 - `compare_bridge_route`: for a planned transfer and the route the agent would use (`baselineProvider`), whether a
   cheaper route can be proven, its saving (lower bound, USDC) and Recta's fee. Limited to 3 calls a day per IP address.
 
