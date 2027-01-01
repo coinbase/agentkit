@@ -226,6 +226,7 @@ If you receive a 402 Payment Required response, use retry_http_request_with_x402
         method,
         headers: args.headers ?? undefined,
         body: canHaveBody && args.body ? JSON.stringify(args.body) : undefined,
+        redirect: "manual",
       });
 
       // Retry with other http method for 404 status code
@@ -236,6 +237,7 @@ If you receive a 402 Payment Required response, use retry_http_request_with_x402
           method,
           headers: args.headers ?? undefined,
           body: canHaveBody && args.body ? JSON.stringify(args.body) : undefined,
+          redirect: "manual",
         });
       }
 

@@ -619,3 +619,38 @@ def test_reports_settlement_from_payment_response_header(
         assert result["details"]["paymentProof"] == proof
     if message is not None:
         assert result["message"] == message
+
+
+def test_make_http_request_does_not_follow_redirects(monkeypatch, mock_wallet):
+    """make_http_request must pass allow_redirects=False on initial and 404 retry calls."""
+    calls: list[dict] = []
+
+    class FakeResponse:
+        def __init__(self, status_code: int):
+            self.status_code = status_code
+            self.headers = {"content-type": "application/json"}
+            self.text = "{}"
+
+        def json(self):
+            return {}
+
+    responses = [FakeResponse(404), FakeResponse(302)]
+
+    def fake_request(**kwargs):
+        calls.append(kwargs)
+        return responses.pop(0)
+
+    monkeypatch.setattr("requests.request", fake_request)
+
+    provider = x402_action_provider(X402Config(registered_services=["https://www.x402.org"]))
+    result = json.loads(
+        provider.make_http_request(
+            mock_wallet,
+            {"url": "https://www.x402.org/redirect", "method": "GET"},
+        )
+    )
+
+    assert len(calls) == 2
+    assert calls[0]["allow_redirects"] is False
+    assert calls[1]["allow_redirects"] is False
+    assert result["status"] == 302

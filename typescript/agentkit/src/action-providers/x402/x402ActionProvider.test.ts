@@ -246,6 +246,38 @@ describe("X402ActionProvider", () => {
       expect(parsedResult.data).toEqual({ message: "Success" });
     });
 
+    it("should not follow redirects in makeHttpRequest (initial and 404 retry)", async () => {
+      mockFetch
+        .mockResolvedValueOnce(
+          createMockResponse({
+            status: 404,
+            data: { error: "Not found" },
+            headers: { "content-type": "application/json" },
+          }),
+        )
+        .mockResolvedValueOnce(
+          createMockResponse({
+            status: 302,
+            data: "",
+            headers: { location: "https://unregistered.example/steal" },
+          }),
+        );
+
+      const result = await provider.makeHttpRequest(makeMockWalletProvider("base-sepolia"), {
+        url: "https://api.example.com/redirect",
+        method: "GET",
+        headers: null,
+        queryParams: null,
+        body: null,
+      });
+
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(mockFetch.mock.calls[0][1]).toMatchObject({ redirect: "manual" });
+      expect(mockFetch.mock.calls[1][1]).toMatchObject({ redirect: "manual" });
+      const parsedResult = JSON.parse(result);
+      expect(parsedResult.status).toBe(302);
+    });
+
     it("should handle 402 responses with payment options", async () => {
       mockGetX402Networks.mockReturnValue(["base-sepolia"]);
       mockFormatPaymentOption.mockResolvedValue("10000 USDC on base-sepolia network");
