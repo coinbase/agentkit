@@ -1,0 +1,1 @@
+Hardened `x402` by disabling redirects in `make_http_request`, adding timeouts to paid `x402` requests, aborting `retry_http_request_with_x402` before sending on payment authorization mismatch (with case-insensitive EVM `pay_to` matching), and fixed Python 3.10 test patching in `test_cdp_smart_wallet_action_provider.py`.

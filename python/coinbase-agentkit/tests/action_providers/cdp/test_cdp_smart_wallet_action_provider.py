@@ -1,8 +1,8 @@
 """Tests for CDP Smart Wallet action provider."""
 
+import importlib
 import json
 from contextlib import asynccontextmanager
-from importlib import import_module
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -760,13 +760,13 @@ def _a1_provider_with(receipt_status):
 
 
 def _a1_run_swap(wallet):
-    # Python 3.10 resolves the dotted patch target to the re-exported factory.
-    module = import_module(CdpSmartWalletActionProvider.__module__)
     provider = CdpSmartWalletActionProvider()
     with (
         patch.object(provider, "_get_client", return_value=wallet.get_client.return_value),
         patch.object(
-            module,
+            importlib.import_module(
+                "coinbase_agentkit.action_providers.cdp.cdp_smart_wallet_action_provider"
+            ),
             "get_token_details",
             return_value={
                 "from_token_decimals": 6,
@@ -775,7 +775,12 @@ def _a1_run_swap(wallet):
                 "to_token_name": "WETH",
             },
         ),
-        patch.object(module, "Web3") as web3,
+        patch.object(
+            importlib.import_module(
+                "coinbase_agentkit.action_providers.cdp.cdp_smart_wallet_action_provider"
+            ),
+            "Web3",
+        ) as web3,
     ):
         web3.return_value.eth.contract.return_value.encodeABI.return_value = "0xdata"
         return provider.swap(
