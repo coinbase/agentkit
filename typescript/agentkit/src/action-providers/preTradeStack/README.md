@@ -6,7 +6,7 @@ This directory contains the **PreTradeStackActionProvider** implementation, whic
 - `counterparty_report` (**$1.00 USDC per call on Base**): the full multi-leg dossier on a seller before a larger commitment.
 - `receipt_verify` (**$0.002 USDC per call on Base**): verify that a Base transaction really paid the claimed payTo and amount.
 
-Each action is paid automatically from the agent's own wallet provider, with a spend guard pinned to its known price — no accounts, no API keys.
+Each action is paid automatically from the agent's own wallet provider, with a spend guard pinned to its known price and the service's known payTo — no accounts, no API keys.
 
 ## Directory Structure
 

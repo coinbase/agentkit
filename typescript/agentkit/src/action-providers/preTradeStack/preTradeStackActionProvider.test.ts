@@ -12,75 +12,65 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { recoverTypedDataAddress } from "viem";
 import { EvmWalletProvider } from "../../wallet-providers";
 import { preTradeStackActionProvider } from "./preTradeStackActionProvider";
-import {
-  CounterpartyReportSchema,
-  PreTradeGuardSchema,
-  ReceiptVerifySchema,
-} from "./schemas";
+import { CounterpartyReportSchema, PreTradeGuardSchema, ReceiptVerifySchema } from "./schemas";
 
 // The production 402 challenge for POST /v1/pre-trade-guard (bazaar
 // discovery extension trimmed; the payment requirement is
 // byte-identical).
 const CHALLENGE = {
-  "x402Version": 2,
-  "error": "Payment required",
-  "resource": {
-    "url": "https://stall-row-production.up.railway.app/v1/pre-trade-guard",
-    "description": "Pre-Trade Guard \u2014 before you pay an x402 listing, screen the payTo you are about to pay: its Verdict Index catalog history (first seen, payTo rotations, listings added or removed across the snapshots held), an OFAC SDN exact-match check, and the wallet's Base age and activity, combined into PROCEED, CAUTION, or ABORT with itemized reasons. Use this when an agent is about to pay a payTo it has never paid before.",
-    "mimeType": "application/json",
-    "serviceName": "stall-row",
-    "tags": [
-      "x402",
-      "security",
-      "sanctions",
-      "verdict",
-      "payments",
-      "agents"
-    ]
+  x402Version: 2,
+  error: "Payment required",
+  resource: {
+    url: "https://stall-row-production.up.railway.app/v1/pre-trade-guard",
+    description:
+      "Pre-Trade Guard \u2014 before you pay an x402 listing, screen the payTo you are about to pay: its Verdict Index catalog history (first seen, payTo rotations, listings added or removed across the snapshots held), an OFAC SDN exact-match check, and the wallet's Base age and activity, combined into PROCEED, CAUTION, or ABORT with itemized reasons. Use this when an agent is about to pay a payTo it has never paid before.",
+    mimeType: "application/json",
+    serviceName: "stall-row",
+    tags: ["x402", "security", "sanctions", "verdict", "payments", "agents"],
   },
-  "accepts": [
+  accepts: [
     {
-      "scheme": "exact",
-      "network": "eip155:8453",
-      "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-      "amount": "5000",
-      "payTo": "0x097f9685D1e0752bF8B02d61E5Ce9be7eA0FBA7F",
-      "maxTimeoutSeconds": 300,
-      "extra": {
-        "name": "USD Coin",
-        "version": "2"
-      }
-    }
-  ]
+      scheme: "exact",
+      network: "eip155:8453",
+      asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      amount: "5000",
+      payTo: "0xb33552AD6a8Db13Da464674C40b90A82f80C79D5",
+      maxTimeoutSeconds: 300,
+      extra: {
+        name: "USD Coin",
+        version: "2",
+      },
+    },
+  ],
 };
 
 // An example response in the service's documented shape.
 const RESULT = {
-  "pay_to": "0x097f9685D1e0752bF8B02d61E5Ce9be7eA0FBA7F",
-  "verdict": "PROCEED",
-  "risk": 8,
-  "reasons": [
+  pay_to: "0xb33552AD6a8Db13Da464674C40b90A82f80C79D5",
+  verdict: "PROCEED",
+  risk: 8,
+  reasons: [
     "Catalog history held across snapshots; no payTo rotation.",
     "No OFAC SDN exact match.",
-    "Wallet has aged Base activity."
+    "Wallet has aged Base activity.",
   ],
-  "catalog_history": {
-    "status": "ok",
-    "ever_listed": true,
-    "listed_now": 24
+  catalog_history: {
+    status: "ok",
+    ever_listed: true,
+    listed_now: 24,
   },
-  "sanctions": {
-    "status": "ok",
-    "match": false
+  sanctions: {
+    status: "ok",
+    match: false,
   },
-  "wallet": {
-    "status": "ok"
-  }
+  wallet: {
+    status: "ok",
+  },
 };
 
-const SELLER = "0x097f9685D1e0752bF8B02d61E5Ce9be7eA0FBA7F";
+const SELLER = "0xb33552AD6a8Db13Da464674C40b90A82f80C79D5";
 
-const PAY_TO = "0x097f9685D1e0752bF8B02d61E5Ce9be7eA0FBA7F";
+const PAY_TO = "0xb33552AD6a8Db13Da464674C40b90A82f80C79D5";
 const USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 
 const b64 = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64");
@@ -90,6 +80,16 @@ interface RecordedCall {
   headers: Headers;
 }
 
+/**
+ * Builds a stub fetch that replays a 402 challenge on the first call
+ * and the example result on the second, recording every call.
+ *
+ * @param account - The test account the payment will be made from
+ * @param account.address - The test account's address
+ * @param payload - The result payload returned on the paid call
+ * @param challenge - The 402 challenge to replay (default: production)
+ * @returns The recorded calls and the stub fetch implementation
+ */
 function mockFetch(account: { address: string }, payload: unknown, challenge: unknown = CHALLENGE) {
   const calls: RecordedCall[] = [];
   const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -120,6 +120,12 @@ function mockFetch(account: { address: string }, payload: unknown, challenge: un
   return { calls, fetchImpl: fetchImpl as unknown as typeof fetch };
 }
 
+/**
+ * Builds a minimal fake EvmWalletProvider whose signer is the test account.
+ *
+ * @param account - The test account to sign with
+ * @returns A fake wallet provider cast to EvmWalletProvider
+ */
 function fakeWalletProvider(account: ReturnType<typeof privateKeyToAccount>) {
   return {
     getName: () => "provider-test-wallet",
@@ -133,7 +139,20 @@ function fakeWalletProvider(account: ReturnType<typeof privateKeyToAccount>) {
   } as unknown as EvmWalletProvider;
 }
 
-async function expectSignedPayment(calls: RecordedCall[], account: { address: string }, amount: string) {
+/**
+ * Asserts the second recorded call carries a genuine EIP-3009 payment
+ * authorization from the test account for the expected amount.
+ *
+ * @param calls - The recorded fetch calls
+ * @param account - The test account the payment was made from
+ * @param account.address - The test account's address
+ * @param amount - The expected payment amount in atomic USDC units
+ */
+async function expectSignedPayment(
+  calls: RecordedCall[],
+  account: { address: string },
+  amount: string,
+) {
   expect(calls).toHaveLength(2);
   expect(calls[0].headers.get("payment-signature")).toBeNull();
   const header = calls[1].headers.get("payment-signature");
@@ -189,9 +208,13 @@ describe("PreTradeStackActionProvider", () => {
   it("supports Base EVM only", () => {
     const provider = preTradeStackActionProvider();
     expect(provider.supportsNetwork({ protocolFamily: "evm", chainId: "8453" })).toBe(true);
-    expect(provider.supportsNetwork({ protocolFamily: "evm", networkId: "base-mainnet" })).toBe(true);
+    expect(provider.supportsNetwork({ protocolFamily: "evm", networkId: "base-mainnet" })).toBe(
+      true,
+    );
     expect(provider.supportsNetwork({ protocolFamily: "evm", chainId: "1" })).toBe(false);
-    expect(provider.supportsNetwork({ protocolFamily: "svm", networkId: "solana-mainnet" })).toBe(false);
+    expect(provider.supportsNetwork({ protocolFamily: "svm", networkId: "solana-mainnet" })).toBe(
+      false,
+    );
   });
 
   it("pre_trade_guard pays the real 402 challenge (EIP-3009) and returns the verdict", async () => {
@@ -216,6 +239,36 @@ describe("PreTradeStackActionProvider", () => {
     const output = await action.invoke({ pay_to: SELLER });
     expect(output).toContain("Error screening payTo");
     expect(calls).toHaveLength(1);
+  });
+
+  it("pre_trade_guard refuses a challenge naming a different payTo", async () => {
+    const account = privateKeyToAccount(generatePrivateKey());
+    const redirected = {
+      ...CHALLENGE,
+      accepts: [{ ...CHALLENGE.accepts[0], payTo: "0x000000000000000000000000000000000000dEaD" }],
+    };
+    const { calls, fetchImpl } = mockFetch(account, RESULT, redirected);
+    const provider = preTradeStackActionProvider({ fetchImpl });
+    const [action] = provider.getActions(fakeWalletProvider(account));
+
+    const output = await action.invoke({ pay_to: SELLER });
+    expect(output).toContain("Error screening payTo");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("refuses a non-https base URL before any request is made", async () => {
+    const account = privateKeyToAccount(generatePrivateKey());
+    const { calls, fetchImpl } = mockFetch(account, RESULT);
+    const provider = preTradeStackActionProvider({
+      fetchImpl,
+      baseUrl: "http://stall-row-production.up.railway.app",
+    });
+    const [action] = provider.getActions(fakeWalletProvider(account));
+
+    const output = await action.invoke({ pay_to: SELLER });
+    expect(output).toContain("Error screening payTo");
+    expect(output).toContain("https://");
+    expect(calls).toHaveLength(0);
   });
 
   it("surfaces upstream errors as an error string, not a throw", async () => {
@@ -252,5 +305,35 @@ describe("PreTradeStack schemas (mirror StallRow's contracts)", () => {
     const hash = `0x${"ab".repeat(32)}`;
     expect(ReceiptVerifySchema.parse({ tx_hash: hash }).tx_hash).toBe(hash);
     expect(() => ReceiptVerifySchema.parse({ tx_hash: "0x1234" })).toThrow();
+  });
+
+  it("URL fields are restricted to https://", () => {
+    expect(
+      PreTradeGuardSchema.parse({ pay_to: SELLER, resource: "https://example.com/v1/x" }).resource,
+    ).toBe("https://example.com/v1/x");
+    expect(() =>
+      PreTradeGuardSchema.parse({ pay_to: SELLER, resource: "http://example.com/v1/x" }),
+    ).toThrow();
+    expect(() =>
+      CounterpartyReportSchema.parse({ pay_to: SELLER, service_url: "http://example.com" }),
+    ).toThrow();
+    expect(
+      CounterpartyReportSchema.parse({ pay_to: SELLER, service_url: "https://example.com" })
+        .service_url,
+    ).toBe("https://example.com");
+  });
+
+  it("CounterpartyReportSchema validates token_address format", () => {
+    expect(
+      CounterpartyReportSchema.parse({ pay_to: SELLER, token_address: SELLER }).token_address,
+    ).toBe(SELLER);
+    const mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    expect(
+      CounterpartyReportSchema.parse({ pay_to: SELLER, token_address: mint, chain: "solana" })
+        .token_address,
+    ).toBe(mint);
+    expect(() =>
+      CounterpartyReportSchema.parse({ pay_to: SELLER, token_address: "not-an-address" }),
+    ).toThrow();
   });
 });

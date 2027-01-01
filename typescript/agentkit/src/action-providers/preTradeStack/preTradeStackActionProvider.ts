@@ -3,11 +3,7 @@ import { ActionProvider } from "../actionProvider";
 import { CreateAction } from "../actionDecorator";
 import { Network } from "../../network";
 import { EvmWalletProvider } from "../../wallet-providers";
-import {
-  CounterpartyReportSchema,
-  PreTradeGuardSchema,
-  ReceiptVerifySchema,
-} from "./schemas";
+import { CounterpartyReportSchema, PreTradeGuardSchema, ReceiptVerifySchema } from "./schemas";
 import {
   fetchCounterpartyReport,
   fetchPreTradeGuard,
@@ -31,7 +27,7 @@ import {
  * Each action pays its 402 challenge from the agent's own wallet
  * provider — `EvmWalletProvider.toSigner()` supplies the EIP-712
  * signer for the `@x402/evm` exact scheme — and each carries a spend
- * guard pinned to its known price. The service settles through its
+ * guard pinned to its known price and the service's known payTo. The service settles through its
  * facilitator server-side.
  *
  * This provider complements AgentKit's generic `x402` action provider:
