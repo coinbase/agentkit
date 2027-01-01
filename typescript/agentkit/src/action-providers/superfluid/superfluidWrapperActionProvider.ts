@@ -51,12 +51,14 @@ If this fails, the most likely culprits are:
         args: [],
       });
 
-      const amount = parseUnits(String(args.wrapAmount), Number(decimals));
+      const underlyingAmount = parseUnits(String(args.wrapAmount), Number(decimals));
+      // upgrade() takes the amount in Super Token decimals, which are always 18
+      const superTokenAmount = parseUnits(String(args.wrapAmount), 18);
 
       const approveData = encodeFunctionData({
         abi: ERC20ABI,
         functionName: "approve",
-        args: [args.superTokenAddress as `0x${string}`, amount],
+        args: [args.superTokenAddress as `0x${string}`, underlyingAmount],
       });
 
       const approveHash = await walletProvider.sendTransaction({
@@ -69,7 +71,7 @@ If this fails, the most likely culprits are:
       const wrapData = encodeFunctionData({
         abi: ISuperTokenAbi,
         functionName: "upgrade",
-        args: [amount],
+        args: [superTokenAmount],
       });
 
       const wrapHash = await walletProvider.sendTransaction({
