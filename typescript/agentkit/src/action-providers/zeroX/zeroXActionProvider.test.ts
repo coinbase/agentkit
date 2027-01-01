@@ -434,6 +434,38 @@ describe("ZeroX Action Provider", () => {
       expect(parsedResponse.error).toContain("Error fetching swap price");
     });
 
+    it("should not send any transaction when the sell token balance is insufficient", async () => {
+      (global.fetch as jest.Mock).mockReset();
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        json: jest.fn().mockResolvedValueOnce({
+          liquidityAvailable: true,
+          issues: {
+            allowance: { actual: "0", spender: "0x000000000022D473030F116dDEE9F6B43aC78BA3" },
+            balance: {
+              token: MOCK_SELL_TOKEN,
+              actual: "500000000000000000",
+              expected: "1500000000000000000",
+            },
+          },
+        }),
+      });
+
+      const response = await provider.executeSwap(mockWalletProvider, {
+        sellToken: MOCK_SELL_TOKEN,
+        buyToken: MOCK_BUY_TOKEN,
+        sellAmount: MOCK_SELL_AMOUNT,
+        slippageBps: 50,
+        swapFeeRecipient: null,
+        swapFeeBps: 100,
+      });
+      const parsedResponse = JSON.parse(response);
+
+      expect(mockWalletProvider.sendTransaction).not.toHaveBeenCalled();
+      expect(parsedResponse.success).toBe(false);
+      expect(parsedResponse.error).toContain("Requested to swap 1.5, but balance is only 0.5");
+    });
+
     it("should handle no liquidity available", async () => {
       (global.fetch as jest.Mock).mockReset();
 

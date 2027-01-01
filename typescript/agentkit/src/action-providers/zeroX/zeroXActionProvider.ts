@@ -262,10 +262,11 @@ Important notes:
       }
 
       // Check if balance of sell token is enough
-      if (priceData.balance != null) {
+      if (priceData.issues?.balance) {
+        const { token, expected, actual } = priceData.issues.balance;
         return JSON.stringify({
           success: false,
-          error: `Insufficient balance of sell token ${priceData.balance.token}. Requested to swap ${priceData.balance.expected}, but balance is only ${priceData.balance.actual}.`,
+          error: `Insufficient balance of sell token ${token}. Requested to swap ${formatUnits(expected, sellTokenDecimals)}, but balance is only ${formatUnits(actual, sellTokenDecimals)}.`,
         });
       }
 
