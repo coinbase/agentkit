@@ -21,8 +21,11 @@ Every request has a 30 second timeout and refuses redirects. A response is read 
 allowlist of fields and sanitized before the model sees it. A result longer than about 50,000 characters is
 cut between list entries, and `notes` says what was cut or left out. Raw venue messages are not returned.
 
-DEBYKO answers a paid request before the payment settles, so a success usually has no settlement header.
-The JSON is returned, and no transaction hash is invented. When `PAYMENT-RESPONSE` is present it is parsed.
+DEBYKO settles the payment before it sends the data, and the answer carries `PAYMENT-RESPONSE`. The result is then
+`{ result, paymentResponse }`, with the transaction hash, network and payer. If the settlement is refused, the
+answer is a 402 with the reason, no data, and nothing is charged. If it takes longer than about five seconds, the
+data is sent without the header and the settlement finishes afterwards: the JSON is returned as it is, and no
+transaction hash is invented. An answer that holds no recorded data is not charged and has no header.
 
 Guide: [Use DEBYKO from AgentKit](https://docs.debyko.com/api/agentkit/). DQL: [https://docs.debyko.com/dql/guide/](https://docs.debyko.com/dql/guide/).
 
