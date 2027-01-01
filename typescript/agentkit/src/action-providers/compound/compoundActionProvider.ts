@@ -241,6 +241,13 @@ Important notes:
     try {
       const cometAddress = getCometAddress(wallet.getNetwork());
       const baseTokenAddress = await getBaseTokenAddress(wallet, cometAddress);
+
+      // Only the market's base asset can be borrowed.
+      const requestedAddress = getAssetAddress(wallet.getNetwork(), args.assetId);
+      if (requestedAddress.toLowerCase() !== baseTokenAddress.toLowerCase()) {
+        return `Error: ${args.assetId.toUpperCase()} cannot be borrowed from this Compound market. Only its base asset can be borrowed.`;
+      }
+
       const decimals = await getTokenDecimals(wallet, baseTokenAddress);
 
       // Convert human-readable amount to atomic units
@@ -317,6 +324,12 @@ Important notes:
     try {
       const cometAddress = getCometAddress(wallet.getNetwork());
       const tokenAddress = getAssetAddress(wallet.getNetwork(), args.assetId);
+
+      // Only the base asset repays debt. Supplying any other asset adds collateral instead.
+      const baseTokenAddress = await getBaseTokenAddress(wallet, cometAddress);
+      if (tokenAddress.toLowerCase() !== baseTokenAddress.toLowerCase()) {
+        return `Error: ${args.assetId.toUpperCase()} is not the base asset of this Compound market, so it cannot repay the debt. Supplying it would add collateral instead.`;
+      }
 
       const tokenDecimals = await getTokenDecimals(wallet, tokenAddress);
       const amountAtomic = parseUnits(args.amount, tokenDecimals);
