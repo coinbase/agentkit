@@ -29,6 +29,7 @@ export * from "./sushi";
 export * from "./truemarkets";
 export * from "./twitter";
 export * from "./wallet";
+export * from "./weatherMarkets";
 export * from "./weth";
 export * from "./wow";
 export * from "./allora";
