@@ -1,6 +1,6 @@
 # TxGuard Action Provider
 
-The `TxGuardActionProvider` lets an agent check transactions, tokens, addresses and EIP-712 typed data with [TxGuard](https://txguard.app) before signing. It returns `ALLOW`, `WARN` or `BLOCK`, together with risk information.
+The `TxGuardActionProvider` lets an agent check transactions, tokens, addresses and EIP-712 typed data with [TxGuard](https://txguard.app) before signing. It returns `ALLOW`, `WARN` or `BLOCK`, together with risk information. Only approved safety fields are returned, with sanitized and length-limited strings and a maximum API response size of 128 KiB. Treat returned metadata as untrusted data.
 
 ## Usage
 

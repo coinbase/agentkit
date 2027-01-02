@@ -2,6 +2,8 @@ import { z } from "zod";
 import { Action, ActionProvider } from "../actionProvider";
 import { CreateAction } from "../actionDecorator";
 import { Network } from "../../network";
+import { sanitizeOnchainMetadata } from "../../utils";
+import { filterTxGuardResponse, readTxGuardResponse } from "./response";
 import { EvmWalletProvider, WalletProvider } from "../../wallet-providers";
 import {
   CheckAddressSchema,
@@ -507,7 +509,7 @@ By default, only ALLOW permits broadcasting. This action sends real funds; use p
             signal: controller.signal,
           });
           if (!response.ok) throw new Error(`TxGuard HTTP ${response.status}`);
-          const result: unknown = await response.json();
+          const result: unknown = await readTxGuardResponse(response, controller);
           if (!result || typeof result !== "object" || Array.isArray(result)) {
             throw new Error("TxGuard returned an invalid response");
           }
@@ -516,9 +518,8 @@ By default, only ALLOW permits broadcasting. This action sends real funds; use p
           if (verdict !== "ALLOW" && verdict !== "WARN" && verdict !== "BLOCK") {
             throw new Error("TxGuard returned an unknown or missing verdict");
           }
-          // Omit promotional upgrade metadata while preserving all safety findings.
-          const details = { ...record };
-          delete details.upgrade;
+          // Return only allowlisted, sanitized safety findings.
+          const details = filterTxGuardResponse(record);
           const checked: TxGuardResult = {
             ...details,
             verdict,
@@ -556,6 +557,7 @@ By default, only ALLOW permits broadcasting. This action sends real funds; use p
   private error(error: unknown, extra: Record<string, unknown> = {}): string {
     let message = error instanceof Error ? error.message : String(error);
     if (this.config.apiKey) message = message.split(this.config.apiKey).join("[redacted]");
+    message = sanitizeOnchainMetadata(message.replace(/[\r\n\t]+/g, " "), 200);
     return JSON.stringify({
       ...extra,
       error: message,
