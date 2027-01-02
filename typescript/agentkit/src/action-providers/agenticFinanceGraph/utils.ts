@@ -1,6 +1,11 @@
-import { sanitizeOnchainMetadata } from "../../utils";
-import { LIVENESS_LEVELS, MAX_TEXT_LENGTH, USDC_DECIMALS } from "./constants";
-import { AgentSummary, Detection } from "./types";
+import {
+  ADDRESS_WARNINGS,
+  BINDING_METHODS,
+  LIVENESS_LEVELS,
+  TEXT_SHAPES,
+  USDC_DECIMALS,
+} from "./constants";
+import { AddressFacts, AgentSummary, Detection } from "./types";
 
 const ADDRESS_REGEX = /^0x[a-fA-F0-9]{40}$/;
 
@@ -55,19 +60,26 @@ export async function getJson<T>(
 }
 
 /**
- * Cleans a string from the API before it reaches the model: strips control, zero-width and
- * other non-printable characters and caps the length. Non-strings become null.
+ * Returns a text from the API only if it has the expected shape, so that no free text from
+ * outside reaches the model. Anything else becomes null.
  *
- * @param value - The value to clean
- * @param maxLength - The maximum length of the result
- * @returns The cleaned string, or null
+ * @param value - The value to check
+ * @param shape - What the value should be
+ * @returns The text, or null
  */
-export function cleanText(value: unknown, maxLength = MAX_TEXT_LENGTH): string | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-  const cleaned = sanitizeOnchainMetadata(value, maxLength);
-  return cleaned.length > 0 ? cleaned : null;
+export function cleanText(value: unknown, shape: keyof typeof TEXT_SHAPES): string | null {
+  return typeof value === "string" && TEXT_SHAPES[shape].test(value) ? value : null;
+}
+
+/**
+ * Returns the value if it is a boolean, or null. A missing answer stays missing: it is never
+ * read as a no.
+ *
+ * @param value - The value to check
+ * @returns The boolean, or null
+ */
+export function cleanBoolean(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
 }
 
 /**
@@ -134,29 +146,63 @@ export function describeLevel(level: number): string {
 }
 
 /**
- * Shapes a ranked agent for the model: only figures and identifiers the ledger computes,
- * each cleaned, with the meaning of its level spelled out.
+ * Puts what is known about an address into sentences, and names what could not be read.
+ *
+ * @param facts - The facts about the address
+ * @returns The warnings, and the output fields whose answer is missing
+ */
+export function describeAddressFacts(facts: AddressFacts) {
+  const warnings: string[] = [];
+  const unverified: string[] = [];
+  if (facts.planted) warnings.push(ADDRESS_WARNINGS.planted);
+  if (facts.takenOver) warnings.push(ADDRESS_WARNINGS.takenOver);
+  if (facts.deadEnd) warnings.push(ADDRESS_WARNINGS.deadEnd);
+  if (facts.planted === null) unverified.push("planted_copy");
+  if (facts.takenOver === null) unverified.push("wallet_taken_over");
+  if (facts.deadEnd === null) unverified.push("dead_end");
+  return { warnings, unverified };
+}
+
+/**
+ * Says which checks could not be made, so that no warning is not taken for a pass.
+ *
+ * @param unverified - The output fields whose answer is missing
+ * @returns One sentence, or an empty list when everything was read
+ */
+export function describeUnverified(unverified: string[]): string[] {
+  return unverified.length
+    ? [
+        `Not verified: ${unverified.join(", ")}. This could not be read, and a missing answer is not a pass.`,
+      ]
+    : [];
+}
+
+/**
+ * Shapes a ranked agent for the model: only figures and identifiers the ledger computes, with the
+ * meaning of its level and of its wallet binding spelled out here.
  *
  * @param agent - The agent as returned by the API
+ * @param baseUrl - The API base URL, for the link to the agent's page
  * @returns The agent summary
  */
-export function summarizeAgent(agent: AgentSummary) {
+export function summarizeAgent(agent: AgentSummary, baseUrl: string) {
   const level = cleanNumber(agent.liveness);
+  const bindMethod = cleanNumber(agent.bind_method);
+  const slug = cleanText(agent.slug, "identifier");
   return {
-    token_id: cleanText(agent.token_id, 20),
-    slug: cleanText(agent.slug, 40),
-    chain: cleanText(agent.chain, 20),
-    profile: cleanText(agent.url),
-    registered_at: cleanText(agent.registered_at, 40),
+    token_id: cleanText(agent.token_id, "identifier"),
+    slug,
+    chain: cleanText(agent.chain, "identifier"),
+    profile: slug && `${baseUrl}/agent/${slug}`,
+    registered_at: cleanText(agent.registered_at, "time"),
     liveness: {
       level: level === null ? null : `L${level}`,
       meaning: level === null ? null : describeLevel(level),
     },
     wallet: {
       address: cleanAddress(agent.wallet),
-      bound_by: cleanText(agent.bind_method_label, 80),
-      binding_confidence: cleanText(agent.binding_confidence, 40),
-      evidence: cleanText(agent.bind_evidence, 80),
+      bound_by: (bindMethod !== null && BINDING_METHODS[bindMethod]) || null,
+      binding_confidence: cleanText(agent.binding_confidence, "identifier"),
       stablecoin_balance_usd: roundUsd(agent.stables_float),
       eip7702_delegate: cleanAddress(agent.delegated_7702),
     },
@@ -166,25 +212,25 @@ export function summarizeAgent(agent: AgentSummary) {
       distinct_counterparties: cleanNumber(agent.pay?.counterparties),
       count_30d: cleanNumber(agent.pay?.events_30d),
       usd_30d: roundUsd(agent.pay?.usd_30d),
-      first_payment_at: cleanText(agent.pay?.first, 40),
-      last_payment_at: cleanText(agent.pay?.last, 40),
+      first_payment_at: cleanText(agent.pay?.first, "time"),
+      last_payment_at: cleanText(agent.pay?.last, "time"),
     },
     open_incidents: cleanNumber(agent.open_incidents),
   };
 }
 
 /**
- * Shapes a detection for the model.
+ * Shapes a detection for the model: what kind of pattern, how severe and when. The API's own
+ * sentence about it is left out.
  *
  * @param detection - The detection as returned by the API
  * @returns The detection summary
  */
 export function summarizeDetection(detection: Detection) {
   return {
-    kind: cleanText(detection.kind, 60),
-    severity: cleanText(detection.severity, 20),
-    at: cleanText(detection.at, 40),
-    live_incident: detection.live === true,
-    summary: cleanText(detection.headline),
+    kind: cleanText(detection.kind, "identifier"),
+    severity: cleanText(detection.severity, "identifier"),
+    at: cleanText(detection.at, "time"),
+    live_incident: cleanBoolean(detection.live),
   };
 }

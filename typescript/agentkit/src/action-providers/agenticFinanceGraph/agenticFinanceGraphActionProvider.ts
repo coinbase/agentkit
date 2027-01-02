@@ -14,9 +14,10 @@ import {
   DEFAULT_REQUEST_TIMEOUT_MS,
   MAX_AGENT_DETECTIONS,
   OVERVIEW_FIGURES,
-  TAKEN_OVER_FACT,
+  SITE_MATCHES,
 } from "./constants";
 import {
+  AddressFacts,
   AgentLookupResponse,
   AgenticFinanceGraphActionProviderConfig,
   CounterpartyResponse,
@@ -28,8 +29,11 @@ import {
 } from "./types";
 import {
   cleanAddress,
+  cleanBoolean,
   cleanNumber,
   cleanText,
+  describeAddressFacts,
+  describeUnverified,
   formatUsdcBaseUnits,
   getJson,
   RequestOptions,
@@ -80,10 +84,10 @@ It takes the following input:
 - agent: the agent's ERC-8004 token id on Base (e.g. "57657"), its slug ("8004-base-57657"), or the wallet address bound to it (0x...)
 
 It returns:
-- whether the agent is ranked, and its liveness level: L7 = observed paying a different address after registration, L8 = L7 and still funded, L9 = L8 and three or more counterparties in 30 days
+- whether the agent is ranked, and its liveness level: L7 = made a payment that left its control, L8 = L7 and holds at least $10 in stablecoins, L9 = L8 and paid at least three independent counterparties in the last 30 days
 - its bound wallet, how the binding was established, its stablecoin balance and any EIP-7702 delegate
 - its counted payments: count and USD total, the last 30 days, distinct counterparties, first and last payment
-- open incidents and its most recent detections
+- open incidents and its most recent detections (null when they could not be read)
 
 Important notes:
 - Most registered agents have never been observed paying anyone. For them this returns ranked: false, which describes their history and is not proof of fraud
@@ -103,7 +107,7 @@ Important notes:
         throw new Error(`HTTP error! status: ${lookup.status}`);
       }
 
-      const measuredAt = cleanText(lookup.body.as_of, 40);
+      const measuredAt = cleanText(lookup.body.as_of, "time");
       const agent = lookup.body.agent;
       if (!lookup.body.ranked || !agent) {
         return JSON.stringify(
@@ -114,7 +118,7 @@ Important notes:
             ranked: false,
             liveness: null,
             summary:
-              "No ERC-8004 registration matching this query has been observed paying a counterparty on Base, so the ledger has no payment history for it. A registration on its own is a name, not evidence that the agent is live.",
+              "No ERC-8004 registration matching this query has been observed making a payment that left its control on Base. A registration on its own is a name, not evidence that the agent is live.",
             source: this.baseUrl,
           },
           null,
@@ -129,9 +133,9 @@ Important notes:
           query: args.agent,
           measured_at: measuredAt,
           ranked: true,
-          ...summarizeAgent(agent),
+          ...summarizeAgent(agent, this.baseUrl),
           recent_detections: detections,
-          definition: `${this.baseUrl}/def/rank.l7plus.v1`,
+          definition: `${this.baseUrl}/def/rank.l7plus.v2`,
           next_step:
             "Before paying this agent, call get_agent_statement for its latest signed statement.",
           source: this.baseUrl,
@@ -167,7 +171,7 @@ It returns:
 
 Important notes:
 - Statements exist only for agents at L7 or above; for any other agent this returns found: false
-- passes is false when the newest window closed more than nine hours ago (stale), the hash chain is broken (chain_ok: false), or any flag is open
+- passes is false when the newest window closed more than nine hours ago (stale), the hash chain is broken (chain_ok: false), any flag is open, or one of these three is missing from the answer (null)
 - A failed check means the agent's record cannot be relied on right now, not that the agent is malicious`,
     schema: GetAgentStatementSchema,
   })
@@ -185,7 +189,7 @@ Important notes:
             query: args.agent,
             found: false,
             summary:
-              "No statement exists for this agent. Statements are written only for agents at L7 or above, meaning a bound wallet was observed paying a different address. Use check_agent to see the agent's history.",
+              "No statement exists for this agent. Statements are written only for agents at L7 or above, meaning a payment from a bound wallet left the agent's control. Use check_agent to see the agent's history.",
             source: this.baseUrl,
           },
           null,
@@ -199,54 +203,53 @@ Important notes:
       const body = result.body;
       const latest = body.latest;
       const statement = latest.statement;
-      const flags = Array.isArray(statement.flags)
-        ? statement.flags.map(flag => cleanText(flag, 60)).filter(Boolean)
-        : [];
-      const stale = body.stale === true;
-      const chainOk = body.chain_ok === true;
+      const flags = Array.isArray(statement.flags) ? statement.flags : null;
+      const stale = cleanBoolean(body.stale);
+      const chainOk = cleanBoolean(body.chain_ok);
 
       return JSON.stringify(
         {
           query: args.agent,
           found: true,
-          token_id: cleanText(body.token_id, 20),
+          token_id: cleanText(body.token_id, "identifier"),
           chain: BASE_MAINNET,
           wallet: cleanAddress(statement.wallet),
           window: {
-            start: cleanText(latest.window_start, 40),
-            end: cleanText(latest.window_end, 40),
+            start: cleanText(latest.window_start, "time"),
+            end: cleanText(latest.window_end, "time"),
             age_hours: cleanNumber(body.age_hours),
           },
           statement: {
-            payments_out: cleanText(statement.outCount, 20),
+            payments_out: cleanText(statement.outCount, "count"),
             out_usd: formatUsdcBaseUnits(statement.outSum),
             counted_spend_usd: formatUsdcBaseUnits(statement.spendSum),
             routing_hops_usd: formatUsdcBaseUnits(statement.routeSum),
             receipt_not_read_yet_usd: formatUsdcBaseUnits(statement.uncheckedSum),
             left_control_usd: formatUsdcBaseUnits(statement.leftControl),
-            payments_in: cleanText(statement.inCount, 20),
+            payments_in: cleanText(statement.inCount, "count"),
             in_usd: formatUsdcBaseUnits(statement.inSum),
-            flags,
+            flags: flags && flags.map(flag => cleanText(flag, "identifier")),
           },
           check_before_you_pay: {
-            passes: !stale && chainOk && flags.length === 0,
+            // Each of the three has to be there and be good: a missing answer is not a pass.
+            passes: stale === false && chainOk === true && flags?.length === 0,
             stale,
             chain_ok: chainOk,
-            open_flags: flags.length,
-            rule: "Refuse if stale is true (the newest window closed more than nine hours ago), if chain_ok is false, or if any flag is open.",
+            open_flags: flags && flags.length,
+            rule: "Refuse if stale is true (the newest window closed more than nine hours ago), if chain_ok is false, if any flag is open, or if one of these is null (it could not be read).",
           },
           proof: {
-            hash: cleanText(latest.hash, 80),
-            prev_hash: cleanText(latest.prev_hash, 80),
-            leaf: cleanText(latest.leaf, 80),
+            hash: cleanText(latest.hash, "hash"),
+            prev_hash: cleanText(latest.prev_hash, "hash"),
+            leaf: cleanText(latest.leaf, "hash"),
             leaf_index: cleanNumber(latest.leaf_index),
             merkle_proof: Array.isArray(latest.proof)
-              ? latest.proof.map(node => cleanText(node, 80))
+              ? latest.proof.map(node => cleanText(node, "hash"))
               : [],
-            root: cleanText(latest.root, 80),
-            root_signature: cleanText(latest.root_signature, 120),
-            key_id: cleanText(latest.key_id, 80),
-            published_at: cleanText(latest.published_at, 40),
+            root: cleanText(latest.root, "hash"),
+            root_signature: cleanText(latest.root_signature, "signature"),
+            key_id: cleanText(latest.key_id, "identifier"),
+            published_at: cleanText(latest.published_at, "time"),
             verify:
               "keccak256(canonical statement) must equal hash; leaf = keccak256(uint256(agentId) || hash); folding the proof with sorted-pair keccak256 must reach root; the root's Ed25519 signature must verify against the key published at the roots_and_key URL.",
             roots_and_key: `${this.baseUrl}/api/statements`,
@@ -281,12 +284,17 @@ It returns:
 - how many counted payments registered agents have made to it, from how many distinct agents, and how many of those agents are ranked (L7 or above)
 - when it was first and last paid
 - payments left out of the count: routing hops, history from before the paying agent was registered, and receipts not read yet
-- whether it is a listed x402 seller, with its resource count and calls in the last 30 days (left out when no registered agent has paid the address)
-- whether the address is itself the bound wallet of a ranked agent
-- planted_copy: whether the address was planted as a look-alike in an agent wallet's payment history, or runs the code such copies run (true, false, or null when it could not be read)
-- wallet_taken_over: whether a program on the wallet hands a payment on at once to an address that collects from other people's wallets (true, false, or null when it could not be read)
+- whether it is a listed x402 seller, with its resource count and calls in the last 30 days (this and the line above are left out when no registered agent has paid the address)
+- is_ranked_agent_wallet: the ranked agent whose bound wallet this address is, or false
+- planted_copy: whether the address was planted as a look-alike in an agent wallet's payment history, or runs the code such copies run
+- wallet_taken_over: whether a program on the wallet hands a payment on at once to an address that collects from other people's wallets
+- dead_end: whether nobody holds a key for the address, as with a burn address
+- warnings: a plain sentence for each of these three that is true
+- unverified: the checks that could not be made; their answer is null
 
 Important notes:
+- A check named in unverified has not been passed: ask again before relying on it
+- A URL is resolved to the address the directory lists for it, and all checks are made on that address
 - Counts only: the list of payers is not returned
 - Before paying an x402 payment request, use check_x402_payment, which also checks the payTo against the resource's site and the usual price
 - An address no registered agent has paid is new to the ledger. That is worth knowing before a large payment, but it is not proof that the address is unsafe`,
@@ -295,26 +303,17 @@ Important notes:
   async checkPayee(args: z.infer<typeof CheckPayeeSchema>): Promise<string> {
     try {
       const isAddress = args.payee.startsWith("0x");
-      const query = isAddress
-        ? `address=${encodeURIComponent(args.payee)}`
-        : `endpoint=${encodeURIComponent(args.payee)}`;
-
-      const [payee, owner, facts] = await Promise.all([
-        getJson<CounterpartyResponse & { error?: string }>(
-          this.baseUrl,
-          `/api/counterparty?${query}`,
-          this.requestOptions(),
-        ),
-        isAddress
-          ? getJson<AgentLookupResponse>(
-              this.baseUrl,
-              `/api/agents?q=${encodeURIComponent(args.payee)}`,
-              this.requestOptions(),
-            ).catch(() => null)
-          : Promise.resolve(null),
-        isAddress
-          ? this.fetchAddressFacts(args.payee)
-          : Promise.resolve({ planted: null, takenOver: null }),
+      const request = getJson<CounterpartyResponse>(
+        this.baseUrl,
+        `/api/counterparty?${isAddress ? "address" : "endpoint"}=${encodeURIComponent(args.payee)}`,
+        this.requestOptions(),
+      );
+      // For a URL, the address to check is known only once the directory has named it.
+      const address = isAddress ? args.payee : cleanAddress((await request).body?.address);
+      const [payee, rankedAgent, facts] = await Promise.all([
+        request,
+        this.fetchRankedAgent(address),
+        this.fetchAddressFacts(address),
       ]);
 
       if (!isAddress && payee.status === 404) {
@@ -330,9 +329,24 @@ Important notes:
           2,
         );
       }
+      if (!isAddress && payee.status === 409) {
+        return JSON.stringify(
+          {
+            payee: args.payee,
+            found: false,
+            addresses_listed_for_site: Array.isArray(payee.body?.addresses)
+              ? payee.body.addresses.map(cleanAddress).filter(listed => listed !== null)
+              : [],
+            summary:
+              "The x402 Bazaar lists more than one Base payTo address for the site of this URL, so none of them was checked. Check the payTo address from the payment request instead.",
+            source: this.baseUrl,
+          },
+          null,
+          2,
+        );
+      }
       if (payee.status === 400) {
-        const reason = cleanText(payee.body?.error) ?? "invalid payee";
-        return `Error checking payee: ${reason}`;
+        return "Error checking payee: the API did not accept this payee (HTTP 400)";
       }
       // A 404 for an address means that no registered agent has paid it yet. That is an answer.
       const neverPaid = payee.status === 404;
@@ -340,53 +354,50 @@ Important notes:
         throw new Error(`HTTP error! status: ${payee.status}`);
       }
 
-      const record: Partial<CounterpartyResponse> = (!neverPaid && payee.body) || {
-        address: args.payee,
-      };
-      const counted = cleanNumber(record.n_payments) ?? 0;
-      const distinctAgents = cleanNumber(record.distinct_payers) ?? 0;
-      const distinctRanked = cleanNumber(record.distinct_l7_payers) ?? 0;
-      const lastPaidAt = cleanText(record.last_seen, 40);
-      const rankedOwner =
-        owner?.status === 200 && owner.body?.ranked && owner.body.agent
-          ? {
-              token_id: cleanText(owner.body.agent.token_id, 20),
-              liveness: `L${cleanNumber(owner.body.agent.liveness)}`,
-              profile: cleanText(owner.body.agent.url),
-            }
-          : null;
-      const warning =
-        facts.planted === true
-          ? "Warning: this address was planted as a look-alike in an agent wallet's payment history, or runs the code such copies run. "
-          : facts.takenOver === true
-            ? `Warning: a ${TAKEN_OVER_FACT} `
-            : "";
-      const countLine =
-        counted > 0
-          ? `${distinctAgents} registered agents (${distinctRanked} of them ranked) made ${counted} counted payments to this destination${lastPaidAt ? `, the latest at ${lastPaidAt}` : ""}.`
-          : "No registered agent has made a counted payment to this destination yet.";
+      const record: Partial<CounterpartyResponse> = (!neverPaid && payee.body) || {};
+      const counted = neverPaid ? 0 : cleanNumber(record.n_payments);
+      const distinctAgents = neverPaid ? 0 : cleanNumber(record.distinct_payers);
+      const distinctRanked = neverPaid ? 0 : cleanNumber(record.distinct_l7_payers);
+      const lastPaidAt = cleanText(record.last_seen, "time");
+
+      const { warnings, unverified } = describeAddressFacts(facts);
+      if (rankedAgent === null) {
+        unverified.push("is_ranked_agent_wallet");
+      }
+      const countLine: string[] = [];
+      if (counted === null || distinctAgents === null || distinctRanked === null) {
+        unverified.push("paid_by_registered_agents");
+      } else if (counted > 0) {
+        countLine.push(
+          `${distinctAgents} registered agents (${distinctRanked} of them ranked) made ${counted} counted payments to this destination${lastPaidAt ? `, the latest at ${lastPaidAt}` : ""}.`,
+        );
+      } else {
+        countLine.push("No registered agent has made a counted payment to this destination yet.");
+      }
 
       return JSON.stringify(
         {
           payee: args.payee,
-          address: cleanAddress(record.address),
-          resolved_from_url: cleanText(record.resolved_from),
+          address,
+          resolved_from_url: isAddress ? null : args.payee,
           chain: BASE_MAINNET,
-          measured_at: cleanText(record.as_of, 40),
+          measured_at: cleanText(record.as_of, "time"),
           found: true,
           paid_by_registered_agents: {
             counted_payments: counted,
             distinct_agents: distinctAgents,
             distinct_ranked_agents: distinctRanked,
-            first_paid_at: cleanText(record.first_seen, 40),
+            first_paid_at: cleanText(record.first_seen, "time"),
             last_paid_at: lastPaidAt,
           },
-          not_counted: {
-            routing_hop_payments: cleanNumber(record.routing_hops_excluded?.payments) ?? 0,
-            pre_registration_payments: cleanNumber(record.pre_registration_excluded?.payments) ?? 0,
-            receipt_not_read_yet_payments: cleanNumber(record.receipt_not_read_yet?.payments) ?? 0,
-          },
-          // Left out when no agent has paid the address: the answer then says nothing about it.
+          // These two are left out when no agent has paid the address: the answer says nothing then.
+          not_counted: neverPaid
+            ? undefined
+            : {
+                routing_hop_payments: cleanNumber(record.routing_hops_excluded?.payments),
+                pre_registration_payments: cleanNumber(record.pre_registration_excluded?.payments),
+                receipt_not_read_yet_payments: cleanNumber(record.receipt_not_read_yet?.payments),
+              },
           x402_seller: neverPaid
             ? undefined
             : record.x402_seller
@@ -395,10 +406,13 @@ Important notes:
                   calls_30d: cleanNumber(record.x402_seller.calls_30d),
                 }
               : null,
-          is_ranked_agent_wallet: rankedOwner,
+          is_ranked_agent_wallet: rankedAgent,
           planted_copy: facts.planted,
           wallet_taken_over: facts.takenOver,
-          summary: warning + countLine,
+          dead_end: facts.deadEnd,
+          warnings,
+          unverified,
+          summary: [...warnings, ...describeUnverified(unverified), ...countLine].join(" "),
           definition: `${this.baseUrl}/def/cp.payers.l7.v1`,
           source: this.baseUrl,
         },
@@ -434,11 +448,14 @@ It returns:
 - site_check.match: whether the public x402 directory lists this payTo for the resource's site: listed_for_this_site, listed_for_same_domain, listed_for_another_site, site_listed_with_other_addresses, domain_listed_with_other_addresses, or not_known
 - planted_copy: whether the payTo was planted as a look-alike in an agent wallet's payment history, or runs the code such copies run
 - wallet_taken_over: whether a program on the payTo wallet hands a payment on at once to an address that collects from other people's wallets
+- dead_end: whether nobody holds a key for the payTo, as with a burn address
 - seller: the signed USDC payments the payTo received in the days the ledger keeps, from how many wallets, and how many of them came back on another day
 - price: its most common exact price and that price's share, the median and the largest payment; with an amount, how often exactly that amount was paid and whether it is above every payment seen
-- warnings: plain sentences for a planted copy, a wallet that was taken over, a payTo listed for another site, a site listed with other addresses, or an amount above every payment seen
+- warnings: plain sentences for a planted copy, a wallet that was taken over, an address nobody holds a key for, a payTo listed for another site, a site listed with other addresses, or an amount above every payment seen
+- unverified: the checks that could not be made; their answer is null
 
 Important notes:
+- A check named in unverified has not been passed: ask again before relying on it
 - Compare the payTo with the address you expected by plain equality as well; this tool adds evidence, it does not replace that comparison
 - No warning is not a guarantee, and a mismatch is not proof of fraud: a new address of a listed site is not in the directory yet
 - Quote the measurement time with any figure`,
@@ -457,8 +474,7 @@ Important notes:
       ]);
 
       if (seller.status === 400) {
-        const reason = cleanText(seller.body?.error) ?? "invalid payment request";
-        return `Error checking x402 payment: ${reason}`;
+        return "Error checking x402 payment: the API did not accept this payment request (HTTP 400). The resource needs a public host name, and the amount has to be above zero.";
       }
       if (seller.status !== 200 || !seller.body) {
         throw new Error(`HTTP error! status: ${seller.status}`);
@@ -466,9 +482,9 @@ Important notes:
 
       const record = seller.body;
       const hostCheck = record.host_check;
-      const match = cleanText(hostCheck?.match, 60);
-      const site = cleanText(hostCheck?.site, 200);
-      const listedUnder = cleanText(hostCheck?.this_address_listed_under, 200);
+      const match = SITE_MATCHES.find(known => known === hostCheck?.match) ?? null;
+      const site = cleanText(hostCheck?.site, "hostname") ?? new URL(args.resource).hostname;
+      const listedUnder = cleanText(hostCheck?.this_address_listed_under, "hostname");
       const share = cleanNumber(record.price?.share_at_most_common);
       const singleUsualPrice = share !== null && share >= 0.5;
       const price = record.price
@@ -490,22 +506,30 @@ Important notes:
             times_the_most_common: singleUsualPrice
               ? cleanNumber(record.your_amount.times_the_most_common)
               : null,
-            above_every_payment_seen: record.your_amount.above_the_largest_seen === true,
+            above_every_payment_seen: cleanBoolean(record.your_amount.above_the_largest_seen),
           }
         : null;
 
-      const warnings: string[] = [];
-      if (facts.planted === true) {
-        warnings.push(
-          "The payTo was planted as a look-alike in an agent wallet's payment history, or runs the code such copies run. Confirm the address another way before paying.",
-        );
+      const listed = cleanBoolean(record.listed?.value);
+      const payments = cleanNumber(record.paid?.payments);
+      // An address nobody has paid has no amount to compare with. That is an answer.
+      const amountNotCompared =
+        args.amountUsdc !== undefined &&
+        (yourAmount === null || yourAmount.above_every_payment_seen === null);
+
+      const { warnings, unverified } = describeAddressFacts(facts);
+      if (match === null) {
+        unverified.push("site_check");
       }
-      if (facts.takenOver === true) {
-        warnings.push(`A ${TAKEN_OVER_FACT}`);
+      if (listed === null || payments === null) {
+        unverified.push("seller");
+      }
+      if (amountNotCompared && payments !== 0) {
+        unverified.push("your_amount");
       }
       if (match === "listed_for_another_site") {
         warnings.push(
-          `The public x402 directory lists this payTo under ${listedUnder}, not under ${site}.`,
+          `The public x402 directory lists this payTo under ${listedUnder ?? "another site"}, not under ${site}.`,
         );
       }
       if (match === "site_listed_with_other_addresses") {
@@ -519,45 +543,54 @@ Important notes:
         );
       }
 
-      const summary = warnings.length
-        ? warnings.join(" ")
-        : match === "listed_for_this_site"
-          ? `The public x402 directory lists this payTo for ${site}, and it is not a known planted copy.`
-          : `No warning from the records, but the public x402 directory could not confirm this payTo for ${site ?? "this site"}.`;
+      // What the records clear is said only when all of them were read.
+      const allRead = unverified.length === 0;
+      const outcome =
+        match === "listed_for_this_site"
+          ? `The public x402 directory lists this payTo for ${site}${allRead ? ", and it is not a known planted copy" : ""}.`
+          : `${allRead ? "No warning from the records, but the" : "The"} public x402 directory could not confirm this payTo for ${site}.`;
+      const nothingToCompare =
+        amountNotCompared && payments === 0
+          ? ["No signed payment to it is on record, so the amount could not be compared."]
+          : [];
 
       return JSON.stringify(
         {
-          pay_to: cleanAddress(record.address),
+          pay_to: args.payTo,
           resource: args.resource,
           chain: BASE_MAINNET,
-          measured_at: cleanText(record.as_of, 40),
+          measured_at: cleanText(record.as_of, "time"),
           site_check: {
             match,
             site,
             listed_under: listedUnder,
             addresses_listed_for_site: cleanNumber(hostCheck?.site_addresses_listed),
-            reading: cleanText(hostCheck?.reading),
           },
           planted_copy: facts.planted,
           wallet_taken_over: facts.takenOver,
+          dead_end: facts.deadEnd,
           seller: {
-            listed: record.listed?.value === true,
-            service_host: cleanText(record.listed?.service_host, 200),
-            payments: cleanNumber(record.paid?.payments) ?? 0,
-            paying_wallets: cleanNumber(record.paid?.paying_wallets) ?? 0,
-            days_with_payments: cleanNumber(record.paid?.days_with_payments) ?? 0,
-            wallets_that_came_back:
-              cleanNumber(record.paid?.wallets_that_came_back_another_day) ?? 0,
-            window_from: cleanText(record.window?.from, 20),
+            listed,
+            service_host: cleanText(record.listed?.service_host, "hostname"),
+            payments,
+            paying_wallets: cleanNumber(record.paid?.paying_wallets),
+            days_with_payments: cleanNumber(record.paid?.days_with_payments),
+            wallets_that_came_back: cleanNumber(record.paid?.wallets_that_came_back_another_day),
+            window_from: cleanText(record.window?.from, "time"),
           },
           price,
           your_amount: yourAmount,
           warnings,
-          summary,
+          unverified,
+          summary: [
+            ...(warnings.length ? warnings : [outcome]),
+            ...nothingToCompare,
+            ...describeUnverified(unverified),
+          ].join(" "),
           definitions: [
             `${this.baseUrl}/def/seller.host.v1`,
             `${this.baseUrl}/def/seller.facts.v1`,
-            `${this.baseUrl}/def/payee.facts.v5`,
+            `${this.baseUrl}/def/payee.facts.v12`,
             `${this.baseUrl}/def/wallet.taken_over.v2`,
           ],
           source: this.baseUrl,
@@ -585,7 +618,7 @@ Use it to answer questions about the size and health of the agent economy on Bas
 It takes no inputs.
 
 It returns, each with its value, unit, measurement time and definition id:
-- ERC-8004 registrations on Base, agents seen paying (L7+), still funded (L8+) and paying repeat counterparties (L9)
+- ERC-8004 registrations on Base, agents seen paying (L7+), still funded (L8+) and paying several independent counterparties (L9)
 - counted spending, how much of it went into positions the payer still holds, and how much left its control
 - routing hops excluded from spending
 - spending on the last day and the 7-day daily average, and the median payment
@@ -614,20 +647,21 @@ Important notes:
         if (!figure || value === null) {
           continue;
         }
-        const unit = cleanText(figure.unit, 20);
+        const unit = cleanText(figure.unit, "identifier");
+        const definitionId = cleanText(figure.definition_id, "identifier");
         figures[key] = {
           value: unit === "USD" ? roundUsd(value) : value,
           unit,
-          measured_at: cleanText(figure.as_of, 40),
-          stale: figure.stale === true,
-          definition: `${this.baseUrl}/def/${encodeURIComponent(cleanText(figure.definition_id, 80) ?? "")}`,
+          measured_at: cleanText(figure.as_of, "time"),
+          stale: cleanBoolean(figure.stale),
+          definition: definitionId && `${this.baseUrl}/def/${definitionId}`,
         };
       }
 
       return JSON.stringify(
         {
           chain: BASE_MAINNET,
-          measured_at: cleanText(result.body.as_of, 40),
+          measured_at: cleanText(result.body.as_of, "time"),
           figures,
           source: this.baseUrl,
         },
@@ -673,31 +707,70 @@ Important notes:
   }
 
   /**
-   * Asks whether an address was planted as a look-alike copy, and whether somebody else has taken
-   * over its wallet. Never throws.
+   * Asks which ranked agent's bound wallet an address is. Never throws.
    *
-   * @param address - The address to look up
+   * @param address - The address to look up, or null when there is none to ask about
+   * @returns The agent, false when it is no ranked agent's wallet, or null when it could not be read
+   */
+  private async fetchRankedAgent(address: string | null) {
+    if (!address) {
+      return null;
+    }
+    try {
+      const { status, body } = await getJson<AgentLookupResponse>(
+        this.baseUrl,
+        `/api/agents?q=${encodeURIComponent(address)}`,
+        this.requestOptions(),
+      );
+      if (status === 200 && body?.ranked === false) {
+        return false;
+      }
+      if (status !== 200 || body?.ranked !== true || !body.agent) {
+        return null;
+      }
+      const agent = summarizeAgent(body.agent, this.baseUrl);
+      return {
+        token_id: agent.token_id,
+        liveness: agent.liveness.level,
+        profile: agent.profile,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Asks whether an address was planted as a look-alike copy, whether somebody else has taken over
+   * its wallet, and whether anybody holds a key for it. Never throws.
+   *
+   * @param address - The address to look up, or null when there is none to ask about
    * @returns For each question true or false, or null when the answer could not be read
    */
-  private async fetchAddressFacts(
-    address: string,
-  ): Promise<{ planted: boolean | null; takenOver: boolean | null }> {
-    const yesOrNo = (value: unknown) => (typeof value === "boolean" ? value : null);
+  private async fetchAddressFacts(address: string | null): Promise<AddressFacts> {
+    const unread: AddressFacts = { planted: null, takenOver: null, deadEnd: null };
+    if (!address) {
+      return unread;
+    }
     try {
-      const result = await getJson<PlantedResponse>(
+      const { status, body } = await getJson<PlantedResponse>(
         this.baseUrl,
         `/api/planted?address=${encodeURIComponent(address)}`,
         this.requestOptions(),
       );
-      if (result.status !== 200 || !result.body) {
-        return { planted: null, takenOver: null };
+      if (status !== 200 || !body) {
+        return unread;
       }
-      return {
-        planted: yesOrNo(result.body.planted),
-        takenOver: yesOrNo(result.body.taken_over?.now),
-      };
+      const planted = cleanBoolean(body.planted);
+      // The API answers with dead_end or with taken_over: a wallet without a key has no taker.
+      return body.dead_end
+        ? { planted, takenOver: false, deadEnd: true }
+        : {
+            planted,
+            takenOver: cleanBoolean(body.taken_over?.now),
+            deadEnd: body.taken_over ? false : null,
+          };
     } catch {
-      return { planted: null, takenOver: null };
+      return unread;
     }
   }
 

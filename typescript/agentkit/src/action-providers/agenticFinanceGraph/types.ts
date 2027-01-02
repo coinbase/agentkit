@@ -49,9 +49,8 @@ export interface AgentSummary {
   delegated_7702: string | null;
   pay: AgentPayments;
   open_incidents: number;
-  bind_method_label: string | null;
+  bind_method: number | null;
   binding_confidence: string | null;
-  bind_evidence: string | null;
 }
 
 /**
@@ -72,7 +71,6 @@ export interface Detection {
   severity: string;
   at: string;
   live: boolean;
-  headline?: string;
 }
 
 /**
@@ -150,6 +148,8 @@ export interface CounterpartyResponse {
   pre_registration_excluded?: { payments: number };
   receipt_not_read_yet?: { payments: number };
   x402_seller: { resources: number; calls_30d: number } | null;
+  /** Sent instead of the record when the site of a URL lists several pay-to addresses. */
+  addresses?: string[];
 }
 
 /**
@@ -208,10 +208,7 @@ export interface SellerResponse {
     site: string;
     this_address_listed_under: string | null;
     site_addresses_listed: number;
-    reading: string;
   };
-  reading?: string;
-  error?: string;
 }
 
 /**
@@ -220,6 +217,16 @@ export interface SellerResponse {
 export interface PlantedResponse {
   as_of: string;
   planted: boolean | null;
+  /** Left out for an address nobody holds a key for: dead_end is there instead. */
   taken_over?: { now?: boolean | null } | null;
-  error?: string;
+  dead_end?: object | null;
+}
+
+/**
+ * What is known about an address before paying it: true, false, or null when it could not be read.
+ */
+export interface AddressFacts {
+  planted: boolean | null;
+  takenOver: boolean | null;
+  deadEnd: boolean | null;
 }
