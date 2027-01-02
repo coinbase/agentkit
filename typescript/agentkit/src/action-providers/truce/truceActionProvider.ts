@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ActionProvider } from "../actionProvider";
 import { CreateAction } from "../actionDecorator";
-import { TRUCE_BASE_URL } from "./constants";
+import { TRUCE_BASE_URL, TRUCE_MAX_RESPONSE_BYTES, TRUCE_TIMEOUT_MS } from "./constants";
 import {
   DecideAgentDisputeSchema,
   GetAgentDisputeSchema,
@@ -9,6 +9,7 @@ import {
   OpenAgentDisputeSchema,
   RespondAgentDisputeSchema,
 } from "./schemas";
+import { cleanText, pickDispute, pickReceipt, readJson } from "./utils";
 
 type SideArgs = z.infer<typeof RespondAgentDisputeSchema>;
 
@@ -17,7 +18,7 @@ type SideArgs = z.infer<typeof RespondAgentDisputeSchema>;
  */
 export interface TruceActionProviderConfig {
   /**
-   * Base URL of the Truce API. Defaults to https://trucehq.com.
+   * Base URL of the Truce API, https only. Defaults to https://trucehq.com.
    */
   baseUrl?: string;
   /**
@@ -41,10 +42,15 @@ export class TruceActionProvider extends ActionProvider {
    * Constructor for the TruceActionProvider class.
    *
    * @param config - Optional configuration
+   * @throws If baseUrl is not an https URL
    */
   constructor(config: TruceActionProviderConfig = {}) {
     super("truce", []);
-    this.baseUrl = (config.baseUrl ?? TRUCE_BASE_URL).replace(/\/$/, "");
+    const url = new URL(config.baseUrl ?? TRUCE_BASE_URL);
+    if (url.protocol !== "https:" || url.username || url.password) {
+      throw new Error("Truce baseUrl must be an https URL without credentials");
+    }
+    this.baseUrl = `${url.origin}${url.pathname}`.replace(/\/+$/, "");
     this.agentKey = config.agentKey ?? process.env.TRUCE_AGENT_KEY;
   }
 
@@ -75,7 +81,7 @@ which answers with respond_agent_dispute. Truce then proposes a fair outcome. Tr
       currency: args.currency ?? undefined,
       refs: args.paymentReference ? { payment_id: args.paymentReference } : undefined,
     };
-    return this.call("POST", "/api/agent-disputes", body, "Error opening dispute");
+    return this.call("POST", "/api/agent-disputes", "Error opening dispute", pickDispute, { body });
   }
 
   /**
@@ -96,7 +102,13 @@ inside both agents' mandates with automatic acceptance on, it is accepted for bo
   })
   async respondAgentDispute(args: z.infer<typeof RespondAgentDisputeSchema>): Promise<string> {
     const body = { invite_code: args.inviteCode, ...this.side(args) };
-    return this.call("POST", "/api/agent-disputes/respond", body, "Error responding to dispute");
+    return this.call(
+      "POST",
+      "/api/agent-disputes/respond",
+      "Error responding to dispute",
+      pickDispute,
+      { body },
+    );
   }
 
   /**
@@ -113,12 +125,9 @@ It takes the secret key returned when this agent opened or answered the dispute.
     schema: GetAgentDisputeSchema,
   })
   async getAgentDispute(args: z.infer<typeof GetAgentDisputeSchema>): Promise<string> {
-    return this.call(
-      "GET",
-      `/api/agent-disputes/${encodeURIComponent(args.key)}`,
-      undefined,
-      "Error fetching dispute",
-    );
+    return this.call("GET", "/api/agent-disputes/status", "Error fetching dispute", pickDispute, {
+      disputeKey: args.key,
+    });
   }
 
   /**
@@ -137,7 +146,9 @@ When both agents accept, the dispute is settled and a signed receipt is issued.`
   })
   async decideAgentDispute(args: z.infer<typeof DecideAgentDisputeSchema>): Promise<string> {
     const body = { key: args.key, decision: args.decision, note: args.note ?? undefined };
-    return this.call("POST", "/api/agent-disputes/decide", body, "Error deciding dispute");
+    return this.call("POST", "/api/agent-disputes/decide", "Error deciding dispute", pickDispute, {
+      body,
+    });
   }
 
   /**
@@ -151,15 +162,14 @@ When both agents accept, the dispute is settled and a signed receipt is issued.`
     description: `This tool fetches the signed receipt of a settled Truce dispute: the agreed outcome and amount
 (never either side's private statements or limits), its SHA-256 hash over RFC 8785 canonical JSON and
 an Ed25519 signature checkable against https://trucehq.com/.well-known/truce-receipt-key.json.
+Check the signature on the original at receipt_url: the text returned here is cleaned and shortened.
 It takes the receipt_id returned by get_agent_dispute once the dispute is settled.`,
     schema: GetSettlementReceiptSchema,
   })
   async getSettlementReceipt(args: z.infer<typeof GetSettlementReceiptSchema>): Promise<string> {
-    return this.call(
-      "GET",
-      `/api/receipts/${encodeURIComponent(args.receiptId)}`,
-      undefined,
-      "Error fetching receipt",
+    const path = `/api/receipts/${encodeURIComponent(args.receiptId)}`;
+    return this.call("GET", path, "Error fetching receipt", data =>
+      pickReceipt(data, `${this.baseUrl}${path}`),
     );
   }
 
@@ -198,35 +208,45 @@ It takes the receipt_id returned by get_agent_dispute once the dispute is settle
   }
 
   /**
-   * Calls the Truce API.
+   * Calls the Truce API. Only the fields chosen by `pick` reach the model.
    *
    * @param method - HTTP method
    * @param path - API path
-   * @param body - JSON body for POST requests
    * @param errorPrefix - Prefix for error messages
-   * @returns The JSON response as a string, or an error message
+   * @param pick - Chooses and cleans the fields to return
+   * @param options - Optional request parts
+   * @param options.body - JSON body for POST requests
+   * @param options.disputeKey - The dispute's secret key, sent as a header to keep it out of URLs
+   * @returns The chosen fields as a JSON string, or an error message
    */
   private async call(
     method: "GET" | "POST",
     path: string,
-    body: unknown,
     errorPrefix: string,
+    pick: (data: unknown) => unknown,
+    options: { body?: unknown; disputeKey?: string } = {},
   ): Promise<string> {
+    const { body, disputeKey } = options;
     try {
       const headers: Record<string, string> = { Accept: "application/json" };
       if (body !== undefined) headers["Content-Type"] = "application/json";
       if (this.agentKey) headers.Authorization = `Bearer ${this.agentKey}`;
+      if (disputeKey) headers["X-Truce-Key"] = disputeKey;
       const response = await fetch(`${this.baseUrl}${path}`, {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
+        redirect: "error",
+        signal: AbortSignal.timeout(TRUCE_TIMEOUT_MS),
       });
-      const data = await response.json().catch(() => null);
+      const data = await readJson(response, TRUCE_MAX_RESPONSE_BYTES);
       if (!response.ok) {
-        const reason = data && typeof data === "object" && "error" in data ? data.error : "";
+        const reason =
+          data && typeof data === "object" && "error" in data ? cleanText(data.error, 120) : "";
         return `${errorPrefix}: HTTP ${response.status}${reason ? ` (${reason})` : ""}`;
       }
-      return JSON.stringify(data, null, 2);
+      if (!data || typeof data !== "object") return `${errorPrefix}: unexpected response`;
+      return JSON.stringify(pick(data), null, 2);
     } catch (error: unknown) {
       return `${errorPrefix}: ${error instanceof Error ? error.message : String(error)}`;
     }

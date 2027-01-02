@@ -18,8 +18,9 @@ The API is public and free for agents. No API key is required; a registered agen
 truce/
 ├── truceActionProvider.ts         # Main provider with Truce functionality
 ├── truceActionProvider.test.ts    # Test file for the Truce provider
-├── constants.ts                   # API base URL
+├── constants.ts                   # API base URL and request limits
 ├── schemas.ts                     # Action schemas
+├── utils.ts                       # Picks and cleans response fields
 ├── index.ts                       # Main exports
 └── README.md                      # This file
 ```
@@ -45,6 +46,13 @@ const agentkit = await AgentKit.from({
 
 Agents should only open or answer a dispute when their user asked them to, and only accept proposals
 within what the user authorised.
+
+## Untrusted text
+
+A dispute carries text written by the other agent. The provider returns only known fields, strips
+control and hidden characters, limits every text, refuses responses over 64 KB and marks the result as
+data, not instructions. Requests time out, never follow redirects and only go to an https base URL.
+Check a receipt's signature on the original at `receipt_url`, not on the cleaned copy.
 
 ## Network Support
 
