@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from x402.schemas import PaymentRequired, PaymentRequirements
 from x402.schemas.errors import NoMatchingRequirementsError
 
+from coinbase_agentkit.action_providers.x402.constants import KNOWN_FACILITATORS
 from coinbase_agentkit.action_providers.x402.schemas import (
     DirectX402RequestSchema,
     HttpRequestSchema,
@@ -619,3 +620,55 @@ def test_reports_settlement_from_payment_response_header(
         assert result["details"]["paymentProof"] == proof
     if message is not None:
         assert result["message"] == message
+
+
+# =========================================================
+# Registered Facilitator Tests
+# =========================================================
+
+
+def test_list_registered_facilitators_defaults_to_known_only(mock_wallet):
+    """Without configuration only the known facilitators are listed."""
+    result = json.loads(x402_action_provider().list_registered_facilitators(mock_wallet, {}))
+
+    assert result["customCount"] == 0
+    assert [f["name"] for f in result["facilitators"]] == list(KNOWN_FACILITATORS)
+
+
+def test_list_registered_facilitators_includes_custom(mock_wallet):
+    """A registered facilitator is listed as custom."""
+    provider = x402_action_provider(
+        X402Config(registered_facilitators={"my_source": "https://source.example.com"})
+    )
+
+    result = json.loads(provider.list_registered_facilitators(mock_wallet, {}))
+
+    assert result["customCount"] == 1
+    assert result["totalCount"] == result["knownCount"] + 1
+    assert {
+        "name": "my_source",
+        "url": "https://source.example.com",
+        "type": "custom",
+    } in result["facilitators"]
+
+
+def test_discover_queries_registered_facilitator(mock_wallet, monkeypatch):
+    """Discovery reads the registered URL, and an unregistered name is refused before any request."""
+    requested = []
+
+    def fake_fetch(url, *args, **kwargs):
+        requested.append(url)
+        return []
+
+    monkeypatch.setattr(
+        sys.modules[x402_action_provider.__module__], "fetch_all_discovery_resources", fake_fetch
+    )
+    provider = x402_action_provider(
+        X402Config(registered_facilitators={"my_source": "https://source.example.com"})
+    )
+
+    provider.discover_x402_services(mock_wallet, {"facilitator": "my_source"})
+    refused = json.loads(provider.discover_x402_services(mock_wallet, {"facilitator": "other"}))
+
+    assert requested == ["https://source.example.com/discovery/resources"]
+    assert refused["message"] == "Facilitator not allowed"

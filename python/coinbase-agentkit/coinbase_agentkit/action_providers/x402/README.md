@@ -50,6 +50,21 @@ provider = x402_action_provider(config)
 - **Payment Limits**: Enforces maximum payment amount per request (default: 1.0 USDC)
 - **Dynamic Registration Control**: Optional runtime service registration via agent
 
+### Adding a discovery source
+
+A name in `registered_facilitators` works as a source for `discover_x402_services` and shows up in `list_registered_facilitators`. The URL has to serve `GET /discovery/resources`. The source is only read for the list of services. A payment still goes through the facilitator that the service names in its own 402 response.
+
+For example, [vet402](https://vet402.com) buys from x402 services and lists the ones it does not rate as BLOCK:
+
+```python
+provider = x402_action_provider(
+    X402Config(registered_facilitators={"vet402": "https://vet402.com"})
+)
+
+# The agent can now call
+# discover_x402_services({"facilitator": "vet402", "keyword": "weather"})
+```
+
 ## Actions
 
 ### Service Management Actions

@@ -1,4 +1,5 @@
-import { createNoRedirectFetch, isServiceRegistered } from "./utils";
+import { KNOWN_FACILITATORS } from "./constants";
+import { createNoRedirectFetch, isServiceRegistered, validateFacilitator } from "./utils";
 
 describe("isServiceRegistered", () => {
   describe("origin-only registration", () => {
@@ -122,5 +123,34 @@ describe("createNoRedirectFetch", () => {
       "https://api.example.com/api",
       expect.objectContaining({ redirect: "manual" }),
     );
+  });
+});
+
+describe("validateFacilitator", () => {
+  const registered = { mySource: "https://source.example.com" };
+
+  it("resolves known names", () => {
+    expect(validateFacilitator("cdp", {})).toEqual({
+      isAllowed: true,
+      resolvedUrl: KNOWN_FACILITATORS.cdp,
+    });
+  });
+
+  it("resolves a registered name to its URL", () => {
+    expect(validateFacilitator("mySource", registered)).toEqual({
+      isAllowed: true,
+      resolvedUrl: "https://source.example.com",
+    });
+  });
+
+  it("keeps the known URL when a registered entry reuses a known name", () => {
+    expect(validateFacilitator("cdp", { cdp: "https://source.example.com" }).resolvedUrl).toBe(
+      KNOWN_FACILITATORS.cdp,
+    );
+  });
+
+  it("rejects a name that was not registered, and a bare URL", () => {
+    expect(validateFacilitator("mySource", {}).isAllowed).toBe(false);
+    expect(validateFacilitator("https://source.example.com", registered).isAllowed).toBe(false);
   });
 });
