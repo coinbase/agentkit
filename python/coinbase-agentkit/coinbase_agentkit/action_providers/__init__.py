@@ -1,6 +1,10 @@
 """Action providers for AgentKit."""
 
 from .aave.aave_action_provider import AaveActionProvider, aave_action_provider
+from .agentcoffeebreak.agentcoffeebreak_action_provider import (
+    AgentCoffeeBreakActionProvider,
+    agentcoffeebreak_action_provider,
+)
 from .action_decorator import create_action
 from .action_provider import Action, ActionProvider
 from .basename.basename_action_provider import (
@@ -41,6 +45,7 @@ from .x402.x402_action_provider import x402_action_provider, x402ActionProvider
 
 __all__ = [
     "AaveActionProvider",
+    "AgentCoffeeBreakActionProvider",
     "Action",
     "ActionProvider",
     "BasenameActionProvider",
@@ -63,6 +68,7 @@ __all__ = [
     "WowActionProvider",
     "X402Config",
     "aave_action_provider",
+    "agentcoffeebreak_action_provider",
     "basename_action_provider",
     "cdp_api_action_provider",
     "cdp_evm_wallet_action_provider",

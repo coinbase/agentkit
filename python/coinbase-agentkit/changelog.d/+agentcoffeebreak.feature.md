@@ -1,0 +1,1 @@
+Added an AgentCoffeeBreak action provider with actions to list the treat catalogue, create wake-up timers and change-watches, fetch jobs, and read the wallet's deposit balance from the hosted AgentCoffeeBreak service
