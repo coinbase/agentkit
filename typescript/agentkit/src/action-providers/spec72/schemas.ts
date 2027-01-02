@@ -40,9 +40,17 @@ const PayeeAddressSchema = z
     "Payee must be a valid EVM (0x...), Solana (base58), or XRPL (r...) address.",
   );
 
+// Printable ASCII only: rejects CR, LF, NUL, other control characters, and non-ASCII,
+// so the value is safe to forward as the PAYMENT-SIGNATURE HTTP header.
+const HEADER_SAFE_REGEX = /^[\x20-\x7e]+$/;
+
 const PaymentSignatureField = z
   .string()
   .min(1)
+  .regex(
+    HEADER_SAFE_REGEX,
+    "paymentSignature must not contain newlines, control characters, or non-ASCII characters.",
+  )
   .optional()
   .describe(
     "Optional signed x402 v2 PAYMENT-SIGNATURE header value when retrying a paid call after HTTP 402.",
@@ -109,7 +117,7 @@ export const PayGuardSchema = z
       .describe("Endpoint mode: HTTP method for the unpaid probe."),
     paymentSignature: PaymentSignatureField,
   })
-  .strict()
+  .strip()
   .refine(data => Boolean(data.endpoint_url || (data.payee && data.amount)), {
     message: "Provide either endpoint_url (endpoint mode) or payee + amount (payment mode).",
   });
@@ -124,7 +132,7 @@ const TxObjectSchema = z
       .optional(),
     value: z.union([z.string(), z.number()]).optional(),
   })
-  .passthrough();
+  .strip();
 
 /**
  * Input schema for Spec72 TX Check (pre-sign EVM transaction / EIP-712 / ERC-4337 / EIP-7702).
@@ -169,7 +177,7 @@ export const TxCheckSchema = z
       .describe("Optional expected spender, recipient, or cap assertions."),
     paymentSignature: PaymentSignatureField,
   })
-  .strict()
+  .strip()
   .refine(
     data =>
       Boolean(
@@ -200,7 +208,7 @@ export const AddressRiskSchema = z
       .describe("Optional EVM chain ID (defaults to 8453 Base)."),
     paymentSignature: PaymentSignatureField,
   })
-  .strict();
+  .strip();
 
 /**
  * Input schema for Spec72 Token Risk pre-swap ERC-20 simulation.
@@ -224,7 +232,7 @@ export const TokenRiskSchema = z
       .describe("Optional simulated buy size in wei."),
     paymentSignature: PaymentSignatureField,
   })
-  .strict();
+  .strip();
 
 /**
  * Input schema for Spec72 Prompt Firewall (prompt-injection check).
@@ -253,7 +261,7 @@ export const PromptFirewallSchema = z
       .describe("Source category of the untrusted input."),
     paymentSignature: PaymentSignatureField,
   })
-  .strict()
+  .strip()
   .refine(data => Boolean(data.text || data.url || (data.tools && data.tools.length > 0)), {
     message: "Provide at least one of text, url, or tools.",
   });

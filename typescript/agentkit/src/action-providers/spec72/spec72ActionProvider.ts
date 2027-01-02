@@ -11,7 +11,12 @@ import {
   TxCheckSchema,
 } from "./schemas";
 import { Spec72ActionProviderConfig } from "./types";
-import { postSpec72Endpoint } from "./utils";
+import {
+  formatSpec72Error,
+  normalizeSpec72BaseUrl,
+  postSpec72Endpoint,
+  sanitizeSpec72Error,
+} from "./utils";
 
 /**
  * Spec72ActionProvider gives AI agents deterministic pre-flight security checks
@@ -30,21 +35,34 @@ export class Spec72ActionProvider extends ActionProvider {
    * Constructor for the Spec72ActionProvider class.
    *
    * @param config - Optional configuration (apiKey, baseUrl, timeoutMs, allowUnsafeCustomHostKey).
+   * @throws If config.baseUrl is set and is not an https:// URL on the host spec72.dev.
    */
   constructor(config: Spec72ActionProviderConfig = {}) {
     super("spec72", []);
 
-    const envKey = process.env.SPEC72_API_KEY?.trim();
-    this.apiKey = config.apiKey?.trim() || envKey || undefined;
-    this.baseUrl = (config.baseUrl || SPEC72_BASE_URL).replace(/\/+$/, "");
-    this.timeoutMs =
-      typeof config.timeoutMs === "number" &&
-      Number.isFinite(config.timeoutMs) &&
-      config.timeoutMs > 0
-        ? config.timeoutMs
-        : SPEC72_DEFAULT_TIMEOUT_MS;
-    this.allowUnsafeCustomHostKey =
-      config.allowUnsafeCustomHostKey ?? process.env.SPEC72_ALLOW_UNSAFE_KEY_HOST === "1";
+    try {
+      const envKey = process.env.SPEC72_API_KEY?.trim();
+      this.apiKey = config.apiKey?.trim() || envKey || undefined;
+      this.baseUrl = normalizeSpec72BaseUrl(config.baseUrl || SPEC72_BASE_URL);
+      this.timeoutMs =
+        typeof config.timeoutMs === "number" &&
+        Number.isFinite(config.timeoutMs) &&
+        config.timeoutMs > 0
+          ? config.timeoutMs
+          : SPEC72_DEFAULT_TIMEOUT_MS;
+      this.allowUnsafeCustomHostKey =
+        config.allowUnsafeCustomHostKey ?? process.env.SPEC72_ALLOW_UNSAFE_KEY_HOST === "1";
+    } catch (error: unknown) {
+      let apiKey = this.apiKey;
+      if (!apiKey) {
+        try {
+          apiKey = config.apiKey?.trim() || process.env.SPEC72_API_KEY?.trim() || undefined;
+        } catch {
+          apiKey = undefined;
+        }
+      }
+      throw new Error(sanitizeSpec72Error(error, apiKey));
+    }
   }
 
   /**
@@ -58,7 +76,7 @@ export class Spec72ActionProvider extends ActionProvider {
     description: `Pre-payment policy and x402 endpoint check via Spec72 Pay Guard.
 Call this before sending an agent payment or paying an unfamiliar x402 endpoint.
 Supports payment mode (payee + amount + network + optional inline policy) or endpoint mode (https:// endpoint_url probed once unpaid).
-Returns allow / warn / block recommendation and findings.
+Returns an allow / block / needs-confirmation decision and reasons.
 Important notes:
 - Advisory only; does not execute or guarantee payments.
 - Priced at $0.005 USDC via x402 v2 (Base, Polygon, Solana) or prepaid SPEC72_API_KEY.
@@ -66,16 +84,7 @@ Important notes:
     schema: PayGuardSchema,
   })
   async payGuard(args: z.infer<typeof PayGuardSchema>): Promise<string> {
-    const { paymentSignature, ...payload } = args;
-    return postSpec72Endpoint({
-      baseUrl: this.baseUrl,
-      endpoint: SPEC72_ENDPOINTS.payGuard,
-      payload,
-      apiKey: this.apiKey,
-      paymentSignature,
-      timeoutMs: this.timeoutMs,
-      allowUnsafeCustomHostKey: this.allowUnsafeCustomHostKey,
-    });
+    return this.runAction(SPEC72_ENDPOINTS.payGuard, args);
   }
 
   /**
@@ -95,16 +104,7 @@ Important notes:
     schema: TxCheckSchema,
   })
   async txCheck(args: z.infer<typeof TxCheckSchema>): Promise<string> {
-    const { paymentSignature, ...payload } = args;
-    return postSpec72Endpoint({
-      baseUrl: this.baseUrl,
-      endpoint: SPEC72_ENDPOINTS.txCheck,
-      payload,
-      apiKey: this.apiKey,
-      paymentSignature,
-      timeoutMs: this.timeoutMs,
-      allowUnsafeCustomHostKey: this.allowUnsafeCustomHostKey,
-    });
+    return this.runAction(SPEC72_ENDPOINTS.txCheck, args);
   }
 
   /**
@@ -123,16 +123,7 @@ Important notes:
     schema: AddressRiskSchema,
   })
   async addressRisk(args: z.infer<typeof AddressRiskSchema>): Promise<string> {
-    const { paymentSignature, ...payload } = args;
-    return postSpec72Endpoint({
-      baseUrl: this.baseUrl,
-      endpoint: SPEC72_ENDPOINTS.addressRisk,
-      payload,
-      apiKey: this.apiKey,
-      paymentSignature,
-      timeoutMs: this.timeoutMs,
-      allowUnsafeCustomHostKey: this.allowUnsafeCustomHostKey,
-    });
+    return this.runAction(SPEC72_ENDPOINTS.addressRisk, args);
   }
 
   /**
@@ -148,20 +139,11 @@ Call this before swapping into or accepting an unfamiliar ERC-20 token.
 Simulates buy, transfer, and sell behavior to detect honeypots and excessive taxes.
 Important notes:
 - Advisory only.
-- Free tier: 5 free calls/day per IP with no signup; then $0.02 USDC via x402 v2 or prepaid SPEC72_API_KEY.`,
+- Pay-per-call via x402, no signup. Priced at $0.008 USDC via x402 v2 (Base, Polygon, Solana) or prepaid SPEC72_API_KEY.`,
     schema: TokenRiskSchema,
   })
   async tokenRisk(args: z.infer<typeof TokenRiskSchema>): Promise<string> {
-    const { paymentSignature, ...payload } = args;
-    return postSpec72Endpoint({
-      baseUrl: this.baseUrl,
-      endpoint: SPEC72_ENDPOINTS.tokenRisk,
-      payload,
-      apiKey: this.apiKey,
-      paymentSignature,
-      timeoutMs: this.timeoutMs,
-      allowUnsafeCustomHostKey: this.allowUnsafeCustomHostKey,
-    });
+    return this.runAction(SPEC72_ENDPOINTS.tokenRisk, args);
   }
 
   /**
@@ -176,20 +158,11 @@ Important notes:
 Call this before an AI agent acts on untrusted user prompts, tool outputs, web pages, or MCP tool definitions.
 Important notes:
 - Advisory only.
-- Free tier: 5 free calls/day per IP with no signup; then $0.01 USDC via x402 v2 or prepaid SPEC72_API_KEY.`,
+- Pay-per-call via x402, no signup. Priced at $0.005 USDC via x402 v2 (Base, Polygon, Solana) or prepaid SPEC72_API_KEY.`,
     schema: PromptFirewallSchema,
   })
   async promptFirewall(args: z.infer<typeof PromptFirewallSchema>): Promise<string> {
-    const { paymentSignature, ...payload } = args;
-    return postSpec72Endpoint({
-      baseUrl: this.baseUrl,
-      endpoint: SPEC72_ENDPOINTS.promptFirewall,
-      payload,
-      apiKey: this.apiKey,
-      paymentSignature,
-      timeoutMs: this.timeoutMs,
-      allowUnsafeCustomHostKey: this.allowUnsafeCustomHostKey,
-    });
+    return this.runAction(SPEC72_ENDPOINTS.promptFirewall, args);
   }
 
   /**
@@ -201,6 +174,30 @@ Important notes:
    * @returns True for all networks.
    */
   supportsNetwork = (_network: Network): boolean => true;
+
+  /**
+   * Forwards an action's arguments to Spec72 and returns only sanitized output.
+   *
+   * @param endpoint - The scanner endpoint path.
+   * @param args - The action arguments.
+   * @returns The sanitized response or error message.
+   */
+  private async runAction(endpoint: string, args: unknown): Promise<string> {
+    try {
+      const { paymentSignature, ...payload } = args as { paymentSignature?: string };
+      return await postSpec72Endpoint({
+        baseUrl: this.baseUrl,
+        endpoint,
+        payload: payload as Record<string, unknown>,
+        apiKey: this.apiKey,
+        paymentSignature,
+        timeoutMs: this.timeoutMs,
+        allowUnsafeCustomHostKey: this.allowUnsafeCustomHostKey,
+      });
+    } catch (error: unknown) {
+      return formatSpec72Error(endpoint, error, this.apiKey);
+    }
+  }
 }
 
 /**

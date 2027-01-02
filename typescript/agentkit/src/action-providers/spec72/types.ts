@@ -3,15 +3,14 @@
  */
 export interface Spec72ActionProviderConfig {
   /**
-   * Optional prepaid Spec72 API key (sent as X-Spec72-Key ONLY to https://spec72.dev
-   * or https://*.spec72.dev unless allowUnsafeCustomHostKey is explicitly enabled).
-   * Not required for free-tier calls (token_risk / prompt_firewall: 5 free/day per IP)
-   * or x402 v2 pay-per-call settlement.
+   * Optional prepaid Spec72 API key (sent as X-Spec72-Key ONLY to https://spec72.dev).
+   * Omit to use pay-per-call via x402, no signup.
    */
   apiKey?: string;
 
   /**
-   * Optional override for the Spec72 API base URL (defaults to https://spec72.dev).
+   * Spec72 API base URL, pinned to https://spec72.dev (the default).
+   * Custom hosts, including subdomains of spec72.dev, are rejected; the constructor throws otherwise.
    */
   baseUrl?: string;
 
@@ -21,7 +20,8 @@ export interface Spec72ActionProviderConfig {
   timeoutMs?: number;
 
   /**
-   * Test-only opt-in to allow sending X-Spec72-Key to a non-spec72.dev custom baseUrl.
+   * Legacy option retained for configuration compatibility.
+   * It does not enable custom hosts: baseUrl is pinned to https://spec72.dev.
    * Defaults to false.
    */
   allowUnsafeCustomHostKey?: boolean;
