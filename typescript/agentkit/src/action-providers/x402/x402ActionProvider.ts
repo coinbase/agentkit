@@ -553,17 +553,16 @@ DO NOT use this action directly without first trying make_http_request!`,
         }
       }
 
-      // Check if the response was successful
-      // Payment is only settled on 200 status
-      if (response.status !== 200) {
+      if (!response.ok) {
         return JSON.stringify({
           status: "error",
-          message: `Request failed with status ${response.status}. Payment was not settled.`,
+          message: `Request failed with status ${response.status}. ${this.describeSettlement(paymentCapture.created !== null, paymentProof)}`,
           httpStatus: response.status,
           data,
           details: {
             url: finalUrl,
             method,
+            paymentProof,
           },
         });
       }
@@ -671,6 +670,10 @@ Unless specifically instructed otherwise, prefer the two-step approach with make
 
       // Create x402 client with appropriate signer
       const client = await this.createX402Client(walletProvider);
+      let paymentCreated = false;
+      client.onAfterPaymentCreation(async () => {
+        paymentCreated = true;
+      });
       const fetchWithPayment = wrapFetchWithPayment(createNoRedirectFetch(), client);
 
       // Build URL with query params and determine if body is allowed
@@ -706,17 +709,16 @@ Unless specifically instructed otherwise, prefer the two-step approach with make
         }
       }
 
-      // Check if the response was successful
-      // Payment is only settled on 200 status
-      if (response.status !== 200) {
+      if (!response.ok) {
         return JSON.stringify(
           {
             success: false,
-            message: `Request failed with status ${response.status}. Payment was not settled.`,
+            message: `Request failed with status ${response.status}. ${this.describeSettlement(paymentCreated, paymentProof)}`,
             url: finalUrl,
             method,
             status: response.status,
             data,
+            paymentProof,
           },
           null,
           2,
@@ -953,6 +955,29 @@ These are the only services that can be called using make_http_request or make_h
       /^\d+$/.test(actualAmount) &&
       BigInt(actualAmount) === BigInt(expectedAmount)
     );
+  }
+
+  /**
+   * Describes whether the payment for a failed request was settled. Only the server's payment
+   * response header reports that; the HTTP status does not.
+   *
+   * @param paymentCreated - Whether a payment authorization was created for the request
+   * @param paymentProof - The decoded payment response header, if the server sent one
+   * @returns A sentence describing the settlement state
+   */
+  private describeSettlement(
+    paymentCreated: boolean,
+    paymentProof: Record<string, unknown> | null,
+  ): string {
+    if (paymentProof?.success === true) {
+      return "Payment was settled.";
+    }
+    if (paymentProof?.success === false) {
+      return "Payment was not settled.";
+    }
+    return paymentCreated
+      ? "A payment was sent, but the server did not report whether it was settled. Check before paying again."
+      : "No payment was sent.";
   }
 
   /**

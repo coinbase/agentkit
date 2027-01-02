@@ -427,7 +427,92 @@ describe("X402ActionProvider", () => {
     });
   });
 
+  const settlementCases = [
+    {
+      name: "succeeds on 201 when the server settled",
+      status: 201,
+      proof: { success: true },
+      message: null,
+    },
+    {
+      name: "reports a settled payment on a failed response",
+      status: 500,
+      proof: { success: true },
+      message: "Request failed with status 500. Payment was settled.",
+    },
+    {
+      name: "reports a payment the server did not settle",
+      status: 402,
+      proof: { success: false },
+      message: "Request failed with status 402. Payment was not settled.",
+    },
+    {
+      name: "does not guess when the server says nothing about settlement",
+      status: 500,
+      proof: null,
+      message:
+        "Request failed with status 500. A payment was sent, but the server did not report whether it was settled. Check before paying again.",
+    },
+  ];
+
+  /**
+   * Runs the client's payment hook, then answers with the given status and settlement header.
+   *
+   * @param status - The HTTP status of the paid response
+   * @param proof - The settlement the server reports, if any
+   */
+  const mockPaidResponse = (status: number, proof: Record<string, unknown> | null) => {
+    mockFetchWithPayment.mockImplementation(async () => {
+      const requirements = {
+        scheme: "exact",
+        network: "eip155:84532",
+        asset: "0x456",
+        amount: "10000",
+        payTo: MOCK_PAY_TO,
+      };
+      await mockX402Client.onAfterPaymentCreation.mock.calls[0][0]({
+        paymentRequired: { x402Version: 2 },
+        selectedRequirements: requirements,
+        paymentPayload: { payload: { authorization: { value: "10000", to: MOCK_PAY_TO } } },
+      });
+      return createMockResponse({
+        status,
+        data: { order: 7 },
+        headers: {
+          "content-type": "application/json",
+          ...(proof ? { "payment-response": btoa(JSON.stringify(proof)) } : {}),
+        },
+      });
+    });
+  };
+
   describe("retryWithX402", () => {
+    it.each(settlementCases)("$name", async ({ status, proof, message }) => {
+      mockGetX402Networks.mockReturnValue(["base-sepolia", "eip155:84532"]);
+      mockPaidResponse(status, proof);
+
+      const result = JSON.parse(
+        await provider.retryWithX402(makeMockWalletProvider("base-sepolia"), {
+          url: "https://www.x402.org/orders",
+          method: "POST",
+          headers: null,
+          queryParams: null,
+          body: null,
+          selectedPaymentOption: {
+            scheme: "exact",
+            network: "eip155:84532",
+            asset: "0x456",
+            amount: "10000",
+            payTo: MOCK_PAY_TO,
+          },
+        } as Parameters<typeof provider.retryWithX402>[1]),
+      );
+
+      expect(result.status).toBe(message ? "error" : "success");
+      expect(result.message).toBe(message ?? "Request completed successfully with payment");
+      expect(result.details.paymentProof).toEqual(proof);
+    });
+
     it("should reject unregistered service URLs", async () => {
       mockIsUrlAllowed.mockReturnValue(false);
 
@@ -821,6 +906,42 @@ describe("X402ActionProvider", () => {
   });
 
   describe("makeHttpRequestWithX402", () => {
+    it.each(settlementCases)("$name", async ({ status, proof, message }) => {
+      mockPaidResponse(status, proof);
+
+      const result = JSON.parse(
+        await provider.makeHttpRequestWithX402(makeMockWalletProvider("base-sepolia"), {
+          url: "https://www.x402.org/orders",
+          method: "POST",
+          headers: null,
+          queryParams: null,
+          body: null,
+        }),
+      );
+
+      expect(result.success).toBe(message === null);
+      expect(result.message).toBe(
+        message ?? "Request completed successfully (payment handled automatically if required)",
+      );
+      expect(result.paymentProof).toEqual(proof);
+    });
+
+    it("says no payment was sent when the request fails without one", async () => {
+      mockFetchWithPayment.mockResolvedValue(createMockResponse({ status: 404, data: "" }));
+
+      const result = JSON.parse(
+        await provider.makeHttpRequestWithX402(makeMockWalletProvider("base-sepolia"), {
+          url: "https://www.x402.org/missing",
+          method: "GET",
+          headers: null,
+          queryParams: null,
+          body: null,
+        }),
+      );
+
+      expect(result.message).toBe("Request failed with status 404. No payment was sent.");
+    });
+
     it("should reject unregistered service URLs", async () => {
       mockIsUrlAllowed.mockReturnValue(false);
 
