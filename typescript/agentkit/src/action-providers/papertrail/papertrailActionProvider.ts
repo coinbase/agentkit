@@ -3,6 +3,7 @@ import { ActionProvider } from "../actionProvider";
 import { Network } from "../../network";
 import { CreateAction } from "../actionDecorator";
 import { EvmWalletProvider } from "../../wallet-providers";
+import { sanitizeOnchainMetadata } from "../../utils";
 import {
   OracleArbSniperSchema,
   WeatherConsensusSchema,
@@ -11,6 +12,59 @@ import {
 } from "./schemas";
 
 const GATEWAY_BASE = "https://x402.bankr.bot/0xd310be91d846249f2640aeeda580b3a3b2224e73";
+const DEFAULT_TIMEOUT_MS = 10000;
+const MAX_RESPONSE_CHARS = 4000;
+
+function sanitizePayload(value: unknown): unknown {
+  if (typeof value === "string") {
+    return sanitizeOnchainMetadata(value, 200);
+  }
+  if (Array.isArray(value)) {
+    return value.slice(0, 50).map(sanitizePayload);
+  }
+  if (value !== null && typeof value === "object") {
+    const cleaned: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value)) {
+      const sanitizedKey = sanitizeOnchainMetadata(key, 50);
+      cleaned[sanitizedKey] = sanitizePayload(val);
+    }
+    return cleaned;
+  }
+  return value;
+}
+
+async function fetchFromGateway(endpoint: string): Promise<string> {
+  const url = `${GATEWAY_BASE}/${endpoint}`;
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      redirect: "error",
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+    });
+
+    if (res.status === 402) {
+      return `Error: HTTP 402 Payment Required - ${endpoint} requires x402 payment in USDC on Base mainnet.`;
+    }
+
+    if (!res.ok) {
+      return `Error fetching from PaperTrail API (${endpoint}): HTTP ${res.status} ${res.statusText}`;
+    }
+
+    const data = await res.json();
+    const sanitized = sanitizePayload(data);
+    const jsonString = JSON.stringify(sanitized, null, 2);
+
+    if (jsonString.length > MAX_RESPONSE_CHARS) {
+      return jsonString.slice(0, MAX_RESPONSE_CHARS) + "\n...[truncated: response exceeds size cap]";
+    }
+
+    return jsonString;
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return `Error fetching ${endpoint}: ${errorMsg}`;
+  }
+}
 
 /**
  * PaperTrailActionProvider provides actions for prediction market arbitrage,
@@ -30,15 +84,7 @@ export class PaperTrailActionProvider extends ActionProvider<EvmWalletProvider> 
     _walletProvider: EvmWalletProvider,
     _args: z.infer<typeof OracleArbSniperSchema>,
   ): Promise<string> {
-    try {
-      const res = await fetch(`${GATEWAY_BASE}/polymarket-oracle-arb-sniper`, {
-        headers: { Accept: "application/json" },
-      });
-      const data = await res.json();
-      return JSON.stringify(data, null, 2);
-    } catch (err: any) {
-      return `Error fetching oracle arb data: ${err.message}`;
-    }
+    return fetchFromGateway("polymarket-oracle-arb-sniper");
   }
 
   @CreateAction({
@@ -50,15 +96,7 @@ export class PaperTrailActionProvider extends ActionProvider<EvmWalletProvider> 
     _walletProvider: EvmWalletProvider,
     _args: z.infer<typeof WeatherConsensusSchema>,
   ): Promise<string> {
-    try {
-      const res = await fetch(`${GATEWAY_BASE}/polymarket-weather-consensus`, {
-        headers: { Accept: "application/json" },
-      });
-      const data = await res.json();
-      return JSON.stringify(data, null, 2);
-    } catch (err: any) {
-      return `Error fetching weather consensus: ${err.message}`;
-    }
+    return fetchFromGateway("polymarket-weather-consensus");
   }
 
   @CreateAction({
@@ -70,15 +108,7 @@ export class PaperTrailActionProvider extends ActionProvider<EvmWalletProvider> 
     _walletProvider: EvmWalletProvider,
     _args: z.infer<typeof BreakingResolutionSchema>,
   ): Promise<string> {
-    try {
-      const res = await fetch(`${GATEWAY_BASE}/polymarket-breaking-resolution-feed`, {
-        headers: { Accept: "application/json" },
-      });
-      const data = await res.json();
-      return JSON.stringify(data, null, 2);
-    } catch (err: any) {
-      return `Error fetching breaking resolution: ${err.message}`;
-    }
+    return fetchFromGateway("polymarket-breaking-resolution-feed");
   }
 
   @CreateAction({
@@ -90,15 +120,7 @@ export class PaperTrailActionProvider extends ActionProvider<EvmWalletProvider> 
     _walletProvider: EvmWalletProvider,
     _args: z.infer<typeof BaseGasOracleSchema>,
   ): Promise<string> {
-    try {
-      const res = await fetch(`${GATEWAY_BASE}/base-gas-oracle`, {
-        headers: { Accept: "application/json" },
-      });
-      const data = await res.json();
-      return JSON.stringify(data, null, 2);
-    } catch (err: any) {
-      return `Error fetching base gas oracle: ${err.message}`;
-    }
+    return fetchFromGateway("base-gas-oracle");
   }
 
   supportsNetwork(network: Network): boolean {
