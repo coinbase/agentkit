@@ -14,6 +14,18 @@ import { Network } from "../../network";
 import { CreateAction } from "../actionDecorator";
 import { EvmWalletProvider } from "../../wallet-providers";
 import { HelmswapQuoteSchema, HelmswapSwapSchema } from "./schemas";
+import {
+  HELMSWAP_NATIVE_TOKEN,
+  isRecord,
+  readLimitedResponse,
+  safeAmount,
+  safeFee,
+  safePriceImpact,
+  safeText,
+  safeWarnings,
+  validateBaseUrl,
+  validateBuiltSwap,
+} from "./validation";
 
 export const HELMSWAP_API_URL = "https://helmswap.com";
 
@@ -30,19 +42,18 @@ export const HELMSWAP_SUPPORTED_CHAIN_IDS = [
 ];
 
 const DEFAULT_SLIPPAGE_BPS = 50;
-const NATIVE_TOKEN = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const NATIVE_TOKEN = HELMSWAP_NATIVE_TOKEN;
+const REQUEST_TIMEOUT_MS = 45_000;
 
 /**
  * Configuration options for the HelmswapActionProvider.
  */
 export interface HelmswapActionProviderConfig {
   /**
-   * Override the HelmSwap API base URL. Defaults to https://helmswap.com.
+   * Override the HelmSwap API base URL. Must use https://. Defaults to https://helmswap.com.
    */
   baseUrl?: string;
 }
-
-type UnsignedTx = { to: string; data: string; value?: string };
 
 /**
  * HelmswapActionProvider provides actions to quote and execute swaps with HelmSwap.
@@ -57,7 +68,7 @@ export class HelmswapActionProvider extends ActionProvider<EvmWalletProvider> {
    */
   constructor(config: HelmswapActionProviderConfig = {}) {
     super("helmswap", []);
-    this.#baseUrl = (config.baseUrl ?? HELMSWAP_API_URL).replace(/\/$/, "");
+    this.#baseUrl = validateBaseUrl(config.baseUrl ?? HELMSWAP_API_URL);
   }
 
   /**
@@ -105,17 +116,21 @@ Important notes:
         sellToken: args.sellToken,
         buyToken: args.buyToken,
         sellAmount: args.sellAmount,
-        buyAmount: formatUnits(BigInt(quote.quote.netOutAmount), buyDecimals),
-        minBuyAmount: formatUnits(BigInt(quote.quote.minOutNet), buyDecimals),
-        priceImpactPct: quote.priceImpact?.priceImpactPct ?? null,
-        buildable: quote.priceImpact?.buildable ?? true,
-        fee: quote.quote.fee ?? null,
-        warnings: quote.warnings ?? [],
+        buyAmount: formatUnits(safeAmount(quote.quote.netOutAmount), buyDecimals),
+        minBuyAmount: formatUnits(safeAmount(quote.quote.minOutNet), buyDecimals),
+        priceImpactPct: safePriceImpact(quote.priceImpact),
+        buildable:
+          quote.priceImpact?.buildable == null ? true : quote.priceImpact.buildable === true,
+        fee: safeFee(quote.quote.fee),
+        warnings: safeWarnings(quote.warnings),
         slippageBps: args.slippageBps ?? DEFAULT_SLIPPAGE_BPS,
         network: walletProvider.getNetwork().networkId,
       });
     } catch (error) {
-      return JSON.stringify({ success: false, error: `Error fetching HelmSwap quote: ${error}` });
+      return JSON.stringify({
+        success: false,
+        error: `Error fetching HelmSwap quote: ${safeText(String(error), 500)}`,
+      });
     }
   }
 
@@ -166,7 +181,7 @@ Important notes:
       if (quote.priceImpact?.buildable === false) {
         return JSON.stringify({
           success: false,
-          error: `HelmSwap will not build this swap because the price impact is too high (${quote.priceImpact.priceImpactPct}%). Try a smaller amount.`,
+          error: `HelmSwap will not build this swap because the price impact is too high (${safePriceImpact(quote.priceImpact) ?? "unknown"}%). Try a smaller amount.`,
         });
       }
 
@@ -183,13 +198,25 @@ Important notes:
         }),
       });
 
-      for (const approval of (built.approvals ?? []) as UnsignedTx[]) {
-        const hash = await walletProvider.sendTransaction(toTxParams(approval));
-        await walletProvider.waitForTransactionReceipt(hash);
+      const validated = validateBuiltSwap(built, chainId, args.sellToken, amountIn);
+      // Validate the quoted amounts before sending any transaction.
+      safeAmount(quote.quote.netOutAmount);
+      safeAmount(quote.quote.minOutNet);
+
+      for (const approval of validated.approvals) {
+        const hash = await walletProvider.sendTransaction(approval);
         approvalTxHashes.push(hash);
+        const approvalReceipt = await walletProvider.waitForTransactionReceipt(hash);
+        if (approvalReceipt?.status !== "complete" && approvalReceipt?.status !== "success") {
+          return JSON.stringify({
+            success: false,
+            approvalTxHashes,
+            error: "Approval transaction failed; swap was not sent",
+          });
+        }
       }
 
-      const txHash = await walletProvider.sendTransaction(toTxParams(built.tx as UnsignedTx));
+      const txHash = await walletProvider.sendTransaction(validated.tx);
       const receipt = await walletProvider.waitForTransactionReceipt(txHash);
       if (receipt.status !== "complete" && receipt.status !== "success") {
         return JSON.stringify({
@@ -207,16 +234,16 @@ Important notes:
         sellToken: args.sellToken,
         buyToken: args.buyToken,
         sellAmount: args.sellAmount,
-        expectedBuyAmount: formatUnits(BigInt(quote.quote.netOutAmount), buyDecimals),
-        minBuyAmount: formatUnits(BigInt(quote.quote.minOutNet), buyDecimals),
-        fee: built.fee ?? quote.quote.fee ?? null,
+        expectedBuyAmount: formatUnits(safeAmount(quote.quote.netOutAmount), buyDecimals),
+        minBuyAmount: formatUnits(safeAmount(quote.quote.minOutNet), buyDecimals),
+        fee: safeFee(built.fee ?? quote.quote.fee),
         slippageBps: args.slippageBps ?? DEFAULT_SLIPPAGE_BPS,
         network: walletProvider.getNetwork().networkId,
       });
     } catch (error) {
       return JSON.stringify({
         success: false,
-        error: `Error executing HelmSwap swap: ${error}`,
+        error: `Error executing HelmSwap swap: ${safeText(String(error), 500)}`,
         ...(approvalTxHashes.length ? { approvalTxHashes } : {}),
       });
     }
@@ -282,7 +309,12 @@ Important notes:
       amountIn,
       slippageBps: (args.slippageBps ?? DEFAULT_SLIPPAGE_BPS).toString(),
     });
-    return this.request(`/api/v1/quote?${params.toString()}`, { method: "GET" });
+    const quote = await this.request(`/api/v1/quote?${params.toString()}`, { method: "GET" });
+    if (!isRecord(quote.quote)) throw new Error("HelmSwap returned an invalid quote");
+    if (quote.priceImpact != null && !isRecord(quote.priceImpact)) {
+      throw new Error("HelmSwap returned an invalid price impact");
+    }
+    return quote;
   }
 
   /**
@@ -294,37 +326,36 @@ Important notes:
    */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private async request(path: string, init: RequestInit): Promise<any> {
-    const response = await fetch(`${this.#baseUrl}${path}`, {
+    const response = await fetch(this.#baseUrl + path, {
       ...init,
       headers: { accept: "application/json", "content-type": "application/json" },
+      redirect: "error",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
+    if (response.redirected || (response.status >= 300 && response.status < 400)) {
+      throw new Error(`HelmSwap returned an unexpected redirect (${response.status})`);
+    }
+    const body = await readLimitedResponse(response);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let data: any;
     try {
-      data = await response.json();
+      data = JSON.parse(body);
     } catch {
       throw new Error(`HelmSwap returned a non-JSON response (${response.status})`);
     }
     if (!response.ok || data?.ok === false) {
-      const code = data?.code ? ` ${data.code}` : "";
-      throw new Error(`${response.status}${code}: ${data?.error ?? "HelmSwap request failed"}`);
+      const code =
+        isRecord(data) && typeof data.code === "string" && /^[A-Z0-9_]{1,64}$/.test(data.code)
+          ? " " + safeText(data.code, 64)
+          : "";
+      const message = isRecord(data) ? safeText(data.error, 300) : "";
+      throw new Error(
+        String(response.status) + code + ": " + (message || "HelmSwap request failed"),
+      );
     }
+    if (!isRecord(data)) throw new Error("HelmSwap returned an invalid JSON response");
     return data;
   }
-}
-
-/**
- * Converts an unsigned HelmSwap transaction into wallet provider transaction params.
- *
- * @param tx - The unsigned transaction
- * @returns The transaction params
- */
-function toTxParams(tx: UnsignedTx) {
-  return {
-    to: tx.to as Hex,
-    data: tx.data as Hex,
-    ...(tx.value && tx.value !== "0" ? { value: BigInt(tx.value) } : {}),
-  };
 }
 
 /**

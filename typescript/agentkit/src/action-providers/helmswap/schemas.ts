@@ -16,6 +16,7 @@ export const HelmswapQuoteSchema = z
     sellAmount: z
       .string()
       .regex(/^\d*\.?\d+$/, "Amount must be a valid decimal number")
+      .refine(amount => /[1-9]/.test(amount), "Amount must be greater than zero")
       .describe("The amount of sellToken to sell in whole units (e.g., 1.5 WETH, 10 USDC)"),
     slippageBps: z
       .number()

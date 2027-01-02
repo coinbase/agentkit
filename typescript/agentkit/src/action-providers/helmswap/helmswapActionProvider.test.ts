@@ -2,6 +2,8 @@ import { HelmswapActionProvider, helmswapActionProvider } from "./helmswapAction
 import { HelmswapQuoteSchema } from "./schemas";
 import { EvmWalletProvider } from "../../wallet-providers";
 import { Network } from "../../network";
+import { encodeFunctionData, erc20Abi, Hex } from "viem";
+import { HELMSWAP_ROUTERS } from "./validation";
 
 const MOCK_ADDRESS = "0x1234567890123456789012345678901234567890";
 const NATIVE = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
@@ -19,12 +21,15 @@ global.fetch = mockFetch;
  * @returns A mock response
  */
 function jsonResponse(body: unknown, status = 200) {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    json: jest.fn().mockResolvedValue(body),
-  };
+  return new Response(JSON.stringify(body), { status });
 }
+
+const ROUTER = HELMSWAP_ROUTERS["8453"];
+const APPROVAL_DATA = encodeFunctionData({
+  abi: erc20Abi,
+  functionName: "approve",
+  args: [ROUTER as Hex, 5_000_000n],
+});
 
 const quoteBody = {
   ok: true,
@@ -174,8 +179,8 @@ describe("HelmswapActionProvider", () => {
         jsonResponse({
           ok: true,
           dryRun: true,
-          tx: { to: "0x00000000000000000000000000000000000000aa", data: "0xswap", value: "0" },
-          approvals: [{ to: USDC, data: "0xapprove", value: "0" }],
+          tx: { to: ROUTER, data: "0x1234", value: "0" },
+          approvals: [{ to: USDC, data: APPROVAL_DATA, value: "0" }],
           fee: { disclosed: true },
         }),
       );
@@ -207,11 +212,11 @@ describe("HelmswapActionProvider", () => {
 
       expect(mockWalletProvider.sendTransaction).toHaveBeenNthCalledWith(1, {
         to: USDC,
-        data: "0xapprove",
+        data: APPROVAL_DATA,
       });
       expect(mockWalletProvider.sendTransaction).toHaveBeenNthCalledWith(2, {
-        to: "0x00000000000000000000000000000000000000aa",
-        data: "0xswap",
+        to: ROUTER,
+        data: "0x1234",
       });
       expect(mockWalletProvider.waitForTransactionReceipt).toHaveBeenCalledWith("0xapprovalhash");
 
@@ -228,8 +233,8 @@ describe("HelmswapActionProvider", () => {
         jsonResponse({
           ok: true,
           tx: {
-            to: "0x00000000000000000000000000000000000000aa",
-            data: "0xswap",
+            to: ROUTER,
+            data: "0x1234",
             value: "1000000000000000",
           },
           approvals: [],
@@ -246,8 +251,8 @@ describe("HelmswapActionProvider", () => {
 
       expect(mockWalletProvider.sendTransaction).toHaveBeenCalledTimes(1);
       expect(mockWalletProvider.sendTransaction).toHaveBeenCalledWith({
-        to: "0x00000000000000000000000000000000000000aa",
-        data: "0xswap",
+        to: ROUTER,
+        data: "0x1234",
         value: 1000000000000000n,
       });
     });
@@ -276,7 +281,7 @@ describe("HelmswapActionProvider", () => {
       mockFetch.mockResolvedValueOnce(jsonResponse(quoteBody)).mockResolvedValueOnce(
         jsonResponse({
           ok: true,
-          tx: { to: "0x00000000000000000000000000000000000000aa", data: "0xswap", value: "0" },
+          tx: { to: ROUTER, data: "0x1234", value: "0" },
           approvals: [],
         }),
       );
