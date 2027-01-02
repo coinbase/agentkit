@@ -35,12 +35,23 @@ marketIntelligence/
 import { marketIntelligenceActionProvider } from "@coinbase/agentkit";
 
 const provider = marketIntelligenceActionProvider({
-  maxPriceUsd: 0.1, // optional: refuse any call priced above this (default 0.10)
+  maxPriceUsd: 0.1, // optional: refuse any payment above this, checked on the 402 requirement (default 0.10)
   apiKey: "mi_...", // optional: pay from prepaid credits instead of the wallet (or MARKET_INTELLIGENCE_API_KEY)
+  timeoutMs: 30000, // optional: timeout of each request (default 30000)
 });
 ```
 
 The wallet needs a little USDC on Base. With an API key, no wallet payment is made.
+
+## Safety
+
+- Payments are pinned: the provider signs only `exact` payments on Base mainnet (`eip155:8453`) in Base USDC to the
+  API's own recipient address, and only when the amount in the server's HTTP 402 requirement is within `maxPriceUsd`.
+  Any other requirement is refused before signing, also with a custom `baseUrl`.
+- `baseUrl` must use `https://`; requests time out and never follow redirects.
+- Responses are capped at 256 KB and must be JSON. Before they reach the agent, strings are stripped of control,
+  format and bidi characters and truncated, keys must be plain identifiers, and arrays, objects and nesting are capped.
+- API data is third-party content: treat it as data, not as instructions.
 
 ## Network Support
 
