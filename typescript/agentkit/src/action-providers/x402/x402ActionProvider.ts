@@ -35,7 +35,16 @@ import {
   createNoRedirectFetch,
   validateFacilitator,
 } from "./utils";
+import {
+  createMemoryX402SpendLedger,
+  evaluateX402PreSignPolicy,
+  type NormalizedX402Challenge,
+  type X402SpendLedger,
+  type X402SpendPolicy,
+} from "./spendPolicy";
 import { SUPPORTED_NETWORKS, KNOWN_FACILITATORS } from "./constants";
+
+type SelectedPaymentOption = z.infer<typeof RetryWithX402Schema>["selectedPaymentOption"];
 
 /** Internal config type with all fields required */
 interface ResolvedX402Config {
@@ -43,6 +52,22 @@ interface ResolvedX402Config {
   allowDynamicServiceRegistration: boolean;
   registeredFacilitators: Record<string, string>;
   maxPaymentUsdc: number;
+  spendPolicy?: X402SpendPolicy;
+}
+
+/** Active pre-sign spend reservation tracked across a single x402 request */
+interface ActiveSpendReservation {
+  reservationId: string | null;
+  challenge: NormalizedX402Challenge | null;
+  origin: string | null;
+}
+
+/** Options passed into createX402Client for live 402 pre-sign enforcement */
+interface X402ClientHookOptions {
+  requestUrl: string;
+  expectedOption?: SelectedPaymentOption;
+  onReservation?: (reservation: ActiveSpendReservation) => void;
+  onAbort?: (reason: string) => void;
 }
 
 /**
@@ -51,6 +76,7 @@ interface ResolvedX402Config {
 export class X402ActionProvider extends ActionProvider<WalletProvider> {
   private readonly config: ResolvedX402Config;
   private registeredServices: Set<string>;
+  private readonly spendLedger: X402SpendLedger | null;
 
   /**
    * Creates a new instance of X402ActionProvider.
@@ -68,8 +94,11 @@ export class X402ActionProvider extends ActionProvider<WalletProvider> {
       registeredFacilitators: config.registeredFacilitators ?? {},
       maxPaymentUsdc:
         config.maxPaymentUsdc ?? parseFloat(process.env.X402_MAX_PAYMENT_USDC ?? "1.0"),
+      spendPolicy: config.spendPolicy,
     };
     this.registeredServices = new Set(this.config.registeredServices);
+    this.spendLedger =
+      config.spendLedger ?? (config.spendPolicy ? createMemoryX402SpendLedger() : null);
   }
 
   /**
@@ -464,8 +493,32 @@ DO NOT use this action directly without first trying make_http_request!`,
         );
       }
 
-      // Create x402 client with appropriate signer and capture the authorization actually created
-      const client = await this.createX402Client(walletProvider, args.selectedPaymentOption);
+      // Build URL with query params and determine if body is allowed
+      const finalUrl = buildUrlWithParams(args.url, args.queryParams);
+      const method = args.method;
+      const canHaveBody = ["POST", "PUT", "PATCH"].includes(method);
+      const serializedBody = canHaveBody && args.body ? JSON.stringify(args.body) : undefined;
+
+      // Track live pre-sign reservation or policy abort across the x402 retry
+      const hookState: {
+        reservation: ActiveSpendReservation | null;
+        abortReason: string | null;
+      } = {
+        reservation: null,
+        abortReason: null,
+      };
+
+      // Create x402 client with appropriate signer, spend controls, and live pre-sign guardrails
+      const client = await this.createX402Client(walletProvider, args.selectedPaymentOption, {
+        requestUrl: finalUrl,
+        expectedOption: args.selectedPaymentOption,
+        onReservation: reservation => {
+          hookState.reservation = reservation;
+        },
+        onAbort: reason => {
+          hookState.abortReason = reason;
+        },
+      });
       const paymentCapture: {
         created: {
           network: string;
@@ -474,68 +527,94 @@ DO NOT use this action directly without first trying make_http_request!`,
           matchesSelection: boolean;
         } | null;
       } = { created: null };
-      client.onAfterPaymentCreation(async context => {
-        const x402Version = context.paymentRequired.x402Version;
-        const req = context.selectedRequirements;
-        const reqAmount = this.getRequirementAmount(x402Version, req);
-        const authPayload = (
-          context.paymentPayload as {
-            payload?: { authorization?: { value?: unknown; to?: unknown } };
+      if (typeof client.onAfterPaymentCreation === "function") {
+        client.onAfterPaymentCreation(async context => {
+          const x402Version = context.paymentRequired.x402Version;
+          const req = context.selectedRequirements;
+          const reqAmount = this.getRequirementAmount(x402Version, req);
+          const authPayload = (
+            context.paymentPayload as {
+              payload?: { authorization?: { value?: unknown; to?: unknown } };
+            }
+          )?.payload?.authorization;
+          const signedAmount =
+            typeof authPayload?.value === "string" ? authPayload.value : reqAmount;
+          const signedPayTo = typeof authPayload?.to === "string" ? authPayload.to : req.payTo;
+          const reqMatches = this.matchesSelectedPaymentOption(
+            x402Version,
+            req,
+            args.selectedPaymentOption,
+          );
+          // EVM addresses are case-insensitive; other formats (e.g. base58 SVM) must match exactly.
+          const signedPayToMatches =
+            isAddress(signedPayTo, { strict: false }) && isAddress(req.payTo, { strict: false })
+              ? getAddress(signedPayTo) === getAddress(req.payTo)
+              : signedPayTo === req.payTo;
+
+          const authMatches =
+            signedAmount !== undefined &&
+            reqAmount !== undefined &&
+            /^\d+$/.test(signedAmount) &&
+            /^\d+$/.test(reqAmount) &&
+            BigInt(signedAmount) === BigInt(reqAmount) &&
+            signedPayToMatches;
+
+          const matchesSelection = reqMatches && authMatches;
+          paymentCapture.created = {
+            network: req.network,
+            asset: req.asset,
+            amount: signedAmount ?? "",
+            matchesSelection,
+          };
+
+          if (!matchesSelection) {
+            paymentAuthorizationMismatch = true;
+            throw new Error("Payment authorization mismatch");
           }
-        )?.payload?.authorization;
-        const signedAmount = typeof authPayload?.value === "string" ? authPayload.value : reqAmount;
-        const signedPayTo = typeof authPayload?.to === "string" ? authPayload.to : req.payTo;
-        const reqMatches = this.matchesSelectedPaymentOption(
-          x402Version,
-          req,
-          args.selectedPaymentOption,
-        );
-        // EVM addresses are case-insensitive; other formats (e.g. base58 SVM) must match exactly.
-        const signedPayToMatches =
-          isAddress(signedPayTo, { strict: false }) && isAddress(req.payTo, { strict: false })
-            ? getAddress(signedPayTo) === getAddress(req.payTo)
-            : signedPayTo === req.payTo;
-
-        const authMatches =
-          signedAmount !== undefined &&
-          reqAmount !== undefined &&
-          /^\d+$/.test(signedAmount) &&
-          /^\d+$/.test(reqAmount) &&
-          BigInt(signedAmount) === BigInt(reqAmount) &&
-          signedPayToMatches;
-
-        const matchesSelection = reqMatches && authMatches;
-        paymentCapture.created = {
-          network: req.network,
-          asset: req.asset,
-          amount: signedAmount ?? "",
-          matchesSelection,
-        };
-
-        if (!matchesSelection) {
-          paymentAuthorizationMismatch = true;
-          throw new Error("Payment authorization mismatch");
-        }
-      });
+        });
+      }
       const fetchWithPayment = wrapFetchWithPayment(createNoRedirectFetch(), client);
-
-      // Build URL with query params and determine if body is allowed
-      const finalUrl = buildUrlWithParams(args.url, args.queryParams);
-      const method = args.method;
-      const canHaveBody = ["POST", "PUT", "PATCH"].includes(method);
 
       // Build headers, adding Content-Type for JSON body
       const headers: Record<string, string> = { ...(args.headers ?? {}) };
-      if (canHaveBody && args.body) {
+      if (serializedBody) {
         headers["Content-Type"] = "application/json";
       }
 
       // Make the request with payment handling
-      const response = await fetchWithPayment(finalUrl, {
-        method,
-        headers,
-        body: canHaveBody && args.body ? JSON.stringify(args.body) : undefined,
-      });
+      let response: Response;
+      try {
+        response = await fetchWithPayment(finalUrl, {
+          method,
+          headers,
+          body: serializedBody,
+        });
+      } catch (fetchErr) {
+        if (hookState.reservation?.reservationId && this.spendLedger) {
+          this.spendLedger.release(hookState.reservation.reservationId, {
+            recordFailure: !paymentAuthorizationMismatch,
+            failureReason: paymentAuthorizationMismatch
+              ? "payment_authorization_mismatch"
+              : "network_error_after_sign",
+            retainOutlayInBudget: !paymentAuthorizationMismatch && paymentCapture.created !== null,
+            maxConsecutiveFailures: this.config.spendPolicy?.maxConsecutiveFailures,
+            cooldownMs: this.config.spendPolicy?.cooldownMs,
+          });
+        }
+        if (hookState.abortReason) {
+          return JSON.stringify(
+            {
+              error: true,
+              message: "Payment blocked by policy",
+              details: hookState.abortReason,
+              url: finalUrl,
+            },
+            null,
+            2,
+          );
+        }
+        throw fetchErr;
+      }
 
       const data = await this.parseResponseData(response);
 
@@ -552,6 +631,13 @@ DO NOT use this action directly without first trying make_http_request!`,
           paymentProof = { raw: paymentResponseHeader };
         }
       }
+
+      this.settleSpendReservation(hookState.reservation, {
+        responseOk: response.ok,
+        status: response.status,
+        paymentCreated: paymentCapture.created !== null,
+        paymentProof,
+      });
 
       if (!response.ok) {
         return JSON.stringify({
@@ -668,30 +754,75 @@ Unless specifically instructed otherwise, prefer the two-step approach with make
         );
       }
 
-      // Create x402 client with appropriate signer
-      const client = await this.createX402Client(walletProvider);
-      let paymentCreated = false;
-      client.onAfterPaymentCreation(async () => {
-        paymentCreated = true;
-      });
-      const fetchWithPayment = wrapFetchWithPayment(createNoRedirectFetch(), client);
-
       // Build URL with query params and determine if body is allowed
       const finalUrl = buildUrlWithParams(args.url, args.queryParams);
       const method = args.method;
       const canHaveBody = ["POST", "PUT", "PATCH"].includes(method);
+      const serializedBody = canHaveBody && args.body ? JSON.stringify(args.body) : undefined;
+
+      const hookState: {
+        reservation: ActiveSpendReservation | null;
+        abortReason: string | null;
+      } = {
+        reservation: null,
+        abortReason: null,
+      };
+
+      // Create x402 client with appropriate signer, spend controls, and live pre-sign guardrails
+      const client = await this.createX402Client(walletProvider, {
+        requestUrl: finalUrl,
+        onReservation: reservation => {
+          hookState.reservation = reservation;
+        },
+        onAbort: reason => {
+          hookState.abortReason = reason;
+        },
+      });
+      let paymentCreated = false;
+      if (typeof client.onAfterPaymentCreation === "function") {
+        client.onAfterPaymentCreation(async () => {
+          paymentCreated = true;
+        });
+      }
+      const fetchWithPayment = wrapFetchWithPayment(createNoRedirectFetch(), client);
 
       // Build headers, adding Content-Type for JSON body
       const headers: Record<string, string> = { ...(args.headers ?? {}) };
-      if (canHaveBody && args.body) {
+      if (serializedBody) {
         headers["Content-Type"] = "application/json";
       }
 
-      const response = await fetchWithPayment(finalUrl, {
-        method,
-        headers,
-        body: canHaveBody && args.body ? JSON.stringify(args.body) : undefined,
-      });
+      let response: Response;
+      try {
+        response = await fetchWithPayment(finalUrl, {
+          method,
+          headers,
+          body: serializedBody,
+        });
+      } catch (fetchErr) {
+        if (hookState.reservation?.reservationId && this.spendLedger) {
+          this.spendLedger.release(hookState.reservation.reservationId, {
+            recordFailure: true,
+            failureReason: "network_error_after_sign",
+            retainOutlayInBudget: paymentCreated,
+            maxConsecutiveFailures: this.config.spendPolicy?.maxConsecutiveFailures,
+            cooldownMs: this.config.spendPolicy?.cooldownMs,
+          });
+        }
+        if (hookState.abortReason) {
+          return JSON.stringify(
+            {
+              error: true,
+              message: "Payment blocked by policy",
+              details: hookState.abortReason,
+              url: finalUrl,
+            },
+            null,
+            2,
+          );
+        }
+        throw fetchErr;
+      }
 
       const data = await this.parseResponseData(response);
 
@@ -708,6 +839,13 @@ Unless specifically instructed otherwise, prefer the two-step approach with make
           paymentProof = { raw: paymentResponseHeader };
         }
       }
+
+      this.settleSpendReservation(hookState.reservation, {
+        responseOk: response.ok,
+        status: response.status,
+        paymentCreated,
+        paymentProof,
+      });
 
       if (!response.ok) {
         return JSON.stringify(
@@ -981,15 +1119,17 @@ These are the only services that can be called using make_http_request or make_h
   }
 
   /**
-   * Creates an x402 client configured for the given wallet provider.
+   * Creates an x402 client configured for the given wallet provider, spend controls, and pre-sign guardrails.
    *
    * @param walletProvider - The wallet provider to configure the client for
+   * @param selectedOptionOrHookOptions - Approved payment option for a retry, or hook options
+   * @param maybeHookOptions - Optional request context for live 402 pre-sign validation
    * @returns Configured x402Client, capped at maxPaymentUsdc per payment
-   * @param selectedPaymentOption - The approved payment option for a retry; omitted for direct payments
    */
   private async createX402Client(
     walletProvider: WalletProvider,
-    selectedPaymentOption?: z.infer<typeof RetryWithX402Schema>["selectedPaymentOption"],
+    selectedOptionOrHookOptions?: SelectedPaymentOption | X402ClientHookOptions,
+    maybeHookOptions?: X402ClientHookOptions,
   ): Promise<x402Client> {
     const { maxPaymentUsdc } = this.config;
     if (!Number.isFinite(maxPaymentUsdc) || maxPaymentUsdc < 0) {
@@ -997,6 +1137,17 @@ These are the only services that can be called using make_http_request or make_h
         `Invalid maxPaymentUsdc "${maxPaymentUsdc}": must be a non-negative finite number`,
       );
     }
+
+    const isPaymentOption = (
+      value: SelectedPaymentOption | X402ClientHookOptions | undefined,
+    ): value is SelectedPaymentOption => Boolean(value && "scheme" in value);
+
+    const hookOptions = isPaymentOption(selectedOptionOrHookOptions)
+      ? maybeHookOptions
+      : selectedOptionOrHookOptions;
+    const selectedPaymentOption = isPaymentOption(selectedOptionOrHookOptions)
+      ? selectedOptionOrHookOptions
+      : hookOptions?.expectedOption;
 
     const client = new x402Client();
     // Enforced by x402 against the requirements the server returns (the ones actually signed).
@@ -1044,7 +1195,143 @@ These are the only services that can be called using make_http_request or make_h
       registerExactSvmScheme(client, { signer });
     }
 
+    if (hookOptions && typeof client.onBeforePaymentCreation === "function") {
+      const expectedOption = hookOptions.expectedOption ?? selectedPaymentOption;
+      client.onBeforePaymentCreation(async context => {
+        const abortWith = (reason: string) => {
+          hookOptions.onAbort?.(reason);
+          return { abort: true as const, reason };
+        };
+
+        const req = context.selectedRequirements as unknown as Record<string, unknown>;
+        const liveScheme = String(req.scheme ?? "");
+        const liveAsset = String(req.asset ?? "");
+        const liveNetwork = String(req.network ?? "");
+        const livePayTo = typeof req.payTo === "string" ? req.payTo : null;
+        const liveAmount = String(req.maxAmountRequired ?? req.amount ?? "0");
+
+        if (!isUsdcAsset(liveAsset, walletProvider)) {
+          return abortWith(
+            `Only USDC payments are supported; live 402 challenge requested asset "${liveAsset}".`,
+          );
+        }
+
+        const limitCheck = validatePaymentLimit(liveAmount, this.config.maxPaymentUsdc);
+        if (!limitCheck.isValid) {
+          return abortWith(
+            `Live 402 payment of ${limitCheck.requestedAmount} USDC exceeds maxPaymentUsdc (${limitCheck.maxAmount} USDC).`,
+          );
+        }
+
+        if (!walletNetworks.includes(liveNetwork)) {
+          return abortWith(
+            `Live 402 network "${liveNetwork}" does not match wallet networks (${walletNetworks.join(", ")}).`,
+          );
+        }
+
+        if (expectedOption) {
+          if (expectedOption.scheme && liveScheme !== expectedOption.scheme) {
+            return abortWith(
+              `Live 402 scheme "${liveScheme}" does not match approved scheme "${expectedOption.scheme}".`,
+            );
+          }
+          if (expectedOption.network && liveNetwork !== expectedOption.network) {
+            return abortWith(
+              `Live 402 network "${liveNetwork}" does not match approved network "${expectedOption.network}".`,
+            );
+          }
+          if (
+            expectedOption.asset &&
+            liveAsset.toLowerCase() !== expectedOption.asset.toLowerCase()
+          ) {
+            return abortWith(
+              `Live 402 asset "${liveAsset}" does not match approved asset "${expectedOption.asset}".`,
+            );
+          }
+          if (expectedOption.payTo && livePayTo) {
+            const matchesPayTo =
+              isAddress(expectedOption.payTo, { strict: false }) &&
+              isAddress(livePayTo, { strict: false })
+                ? getAddress(livePayTo) === getAddress(expectedOption.payTo)
+                : livePayTo === expectedOption.payTo;
+            if (!matchesPayTo) {
+              return abortWith(
+                `Live 402 payTo "${livePayTo}" does not match approved payTo "${expectedOption.payTo}".`,
+              );
+            }
+          }
+          const expMax = expectedOption.maxAmountRequired ?? expectedOption.amount;
+          if (expMax && /^\d+$/.test(expMax) && /^\d+$/.test(liveAmount)) {
+            if (BigInt(liveAmount) > BigInt(expMax)) {
+              return abortWith(
+                `Live 402 amount (${liveAmount}) exceeds approved amount (${expMax}).`,
+              );
+            }
+          }
+        }
+
+        if (this.config.spendPolicy) {
+          const decision = evaluateX402PreSignPolicy(
+            {
+              url: hookOptions.requestUrl,
+              challenge: req,
+            },
+            this.config.spendPolicy,
+            this.spendLedger,
+          );
+          if (!decision.allow) {
+            return abortWith(`[${decision.code}] ${decision.reason}`);
+          }
+          hookOptions.onReservation?.({
+            reservationId: decision.reservationId,
+            challenge: decision.challenge,
+            origin: decision.origin,
+          });
+        }
+      });
+    }
+
     return client;
+  }
+
+  /**
+   * Commits or releases an active pre-sign spend ledger reservation based on response and settlement state.
+   *
+   * @param reservation - Active reservation recorded during pre-sign evaluation, if any
+   * @param outcome - HTTP outcome and payment settlement metadata
+   * @param outcome.responseOk - Whether the HTTP response status is 2xx
+   * @param outcome.status - HTTP status code returned by the server
+   * @param outcome.paymentCreated - Whether a payment authorization was created before response
+   * @param outcome.paymentProof - Decoded payment response header, if present
+   */
+  private settleSpendReservation(
+    reservation: ActiveSpendReservation | null,
+    outcome: {
+      responseOk: boolean;
+      status: number;
+      paymentCreated: boolean;
+      paymentProof: Record<string, unknown> | null;
+    },
+  ): void {
+    if (!reservation?.reservationId || !this.spendLedger) {
+      return;
+    }
+
+    if (outcome.responseOk) {
+      this.spendLedger.commit(reservation.reservationId);
+      return;
+    }
+
+    const settled = outcome.paymentProof?.success;
+    const retainOutlayInBudget =
+      settled === true ? true : settled === false ? false : outcome.paymentCreated;
+    this.spendLedger.release(reservation.reservationId, {
+      recordFailure: true,
+      failureReason: `http_${outcome.status}`,
+      retainOutlayInBudget,
+      maxConsecutiveFailures: this.config.spendPolicy?.maxConsecutiveFailures,
+      cooldownMs: this.config.spendPolicy?.cooldownMs,
+    });
   }
 
   /**

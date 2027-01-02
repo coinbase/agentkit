@@ -7,6 +7,7 @@ This directory contains the **X402ActionProvider** implementation, which provide
 ```
 x402/
 ├── x402ActionProvider.ts         # Main provider with x402 payment functionality
+├── spendPolicy.ts                # Native pre-sign spend policy and reservation ledger
 ├── schemas.ts                    # x402 action schemas and configuration types
 ├── constants.ts                  # Network mappings and type definitions
 ├── index.ts                      # Main exports
@@ -39,15 +40,26 @@ const config: X402Config = {
   
   // Maximum payment per request in USDC
   // Default: 1.0 (or X402_MAX_PAYMENT_USDC env var)
-  maxPaymentUsdc: 0.5
+  maxPaymentUsdc: 0.5,
+
+  // Optional deterministic pre-sign spend policy (evaluated against live 402 challenges)
+  spendPolicy: {
+    allowedPayTo: ["0x209693Bc6afc0C5328bA36FaF03C514EF312287C"],
+    pinnedPayToByOrigin: {
+      "https://api.example.com": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+    },
+    maxPerCallAtomic: "500000",
+    maxPerOriginWindowAtomic: "1500000",
+    maxSessionAtomic: "2000000",
+  }
 };
 
 const provider = x402ActionProvider(config);
 ```
 
 - **Service Whitelisting**: Only registered service URLs can be called
-- **USDC-Only Payments**: All payments are restricted to USDC assets only
-- **Payment Limits**: Enforces maximum payment amount per request (default: 1.0 USDC)
+- **USDC-Only Payments**: All payments are restricted to USDC assets only (enforced against live 402 challenges)
+- **Payment Limits & Pre-Sign Spend Policy**: Enforces `maxPaymentUsdc`, retry option binding, `allowedPayTo` / `pinnedPayToByOrigin` allowlists, rolling per-origin/session atomic spend caps via `MemoryX402SpendLedger`, and failure cooldown circuit breaking before signing
 - **Dynamic Registration Control**: Optional runtime service registration via agent
 
 ## Actions

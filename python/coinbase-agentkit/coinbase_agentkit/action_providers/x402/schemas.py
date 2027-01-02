@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from .constants import DEFAULT_FACILITATOR
+from .spend_policy import MemoryX402SpendLedger, X402SpendPolicy
 
 
 @dataclass
@@ -27,6 +28,12 @@ class X402Config:
     # Maximum payment per request in USDC whole units.
     # Default: 1.0 (or X402_MAX_PAYMENT_USDC env var)
     max_payment_usdc: float = 1.0
+
+    # Optional deterministic pre-sign spend policy evaluated against live 402 challenges.
+    spend_policy: X402SpendPolicy | dict[str, Any] | None = None
+
+    # Optional shared MemoryX402SpendLedger instance (auto-created when spend_policy is set).
+    spend_ledger: MemoryX402SpendLedger | None = None
 
 
 class EmptySchema(BaseModel):

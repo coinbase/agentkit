@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+from collections.abc import Callable
 from typing import Any
 
 import requests
@@ -14,6 +15,7 @@ from x402 import x402ClientSync
 from x402.http.clients.requests import x402_requests
 from x402.mechanisms.evm import EthAccountSigner
 from x402.mechanisms.evm.exact.register import register_exact_evm_client
+from x402.schemas import AbortResult, PaymentCreationContext
 
 from ...network import Network
 from ...wallet_providers.evm_wallet_provider import EvmWalletProvider
@@ -30,6 +32,13 @@ from .schemas import (
     RegisterServiceSchema,
     RetryWithX402Schema,
     X402Config,
+)
+from .spend_policy import (
+    DEFAULT_COOLDOWN_MS,
+    DEFAULT_MAX_CONSECUTIVE_FAILURES,
+    MemoryX402SpendLedger,
+    X402SpendPolicy,
+    evaluate_x402_pre_sign_policy,
 )
 from .utils import (
     build_url_with_params,
@@ -83,9 +92,16 @@ class x402ActionProvider(ActionProvider[WalletProvider]):  # noqa: N801
                 if config.max_payment_usdc != 1.0
                 else float(os.getenv("X402_MAX_PAYMENT_USDC", "1.0"))
             ),
+            spend_policy=config.spend_policy,
+            spend_ledger=config.spend_ledger,
         )
 
         self._registered_services: set[str] = set(self._config.registered_services)
+        self._spend_ledger: MemoryX402SpendLedger | None = (
+            config.spend_ledger
+            if config.spend_ledger is not None
+            else (MemoryX402SpendLedger() if config.spend_policy is not None else None)
+        )
 
     @create_action(
         name="discover_x402_services",
@@ -471,8 +487,37 @@ DO NOT use this action directly without first trying make_http_request!""",
                     indent=2,
                 )
 
-            # Create x402 client with appropriate signer
-            client = self._create_x402_client(wallet_provider, selected_payment_option)
+            # Build URL with query params and determine if body is allowed
+            final_url = build_url_with_params(url, args.get("query_params"))
+            method = args.get("method") or "GET"
+            can_have_body = method in ["POST", "PUT", "PATCH"]
+
+            # Build headers, adding Content-Type for JSON body
+            headers: dict[str, str] = dict(args.get("headers") or {})
+            body = args.get("body")
+            if can_have_body and body:
+                headers["Content-Type"] = "application/json"
+
+            active_reservation: dict[str, Any] | None = None
+            policy_abort_reason: str | None = None
+
+            def _record_reservation(res_state: dict[str, Any]) -> None:
+                nonlocal active_reservation
+                active_reservation = res_state
+
+            def _record_abort(reason: str) -> None:
+                nonlocal policy_abort_reason
+                policy_abort_reason = reason
+
+            # Create x402 client with appropriate signer, spend controls, and live pre-sign guardrails
+            client = self._create_x402_client(
+                wallet_provider,
+                selected_payment_option,
+                request_url=final_url,
+                expected_option=selected_payment_option,
+                on_reservation=_record_reservation,
+                on_abort=_record_abort,
+            )
             created_payment: dict[str, Any] | None = None
 
             def record_created_payment(context: Any) -> None:
@@ -512,28 +557,45 @@ DO NOT use this action directly without first trying make_http_request!""",
                     "matches_selection": req_matches and auth_matches,
                 }
 
-            client.on_after_payment_creation(record_created_payment)
-
-            # Build URL with query params and determine if body is allowed
-            final_url = build_url_with_params(url, args.get("query_params"))
-            method = args.get("method") or "GET"
-            can_have_body = method in ["POST", "PUT", "PATCH"]
-
-            # Build headers, adding Content-Type for JSON body
-            headers: dict[str, str] = dict(args.get("headers") or {})
-            body = args.get("body")
-            if can_have_body and body:
-                headers["Content-Type"] = "application/json"
+            if hasattr(client, "on_after_payment_creation"):
+                client.on_after_payment_creation(record_created_payment)
 
             # Make the request with payment handling
             session = x402_requests(client)
-            response = session.request(
-                method=method,
-                url=final_url,
-                headers=headers,
-                json=body if can_have_body and body else None,
-                allow_redirects=False,
-            )
+            try:
+                response = session.request(
+                    method=method,
+                    url=final_url,
+                    headers=headers,
+                    json=body if can_have_body and body else None,
+                    allow_redirects=False,
+                )
+            except Exception as req_err:
+                if (
+                    active_reservation
+                    and active_reservation.get("reservationId")
+                    and self._spend_ledger is not None
+                ):
+                    max_failures, cooldown_ms = self._resolve_circuit_breaker_settings()
+                    self._spend_ledger.release(
+                        active_reservation["reservationId"],
+                        record_failure=True,
+                        failure_reason="network_error_after_sign",
+                        retain_outlay_in_budget=(created_payment is not None),
+                        max_consecutive_failures=max_failures,
+                        cooldown_ms=cooldown_ms,
+                    )
+                if policy_abort_reason:
+                    return json.dumps(
+                        {
+                            "error": True,
+                            "message": "Payment blocked by policy",
+                            "details": policy_abort_reason,
+                            "url": final_url,
+                        },
+                        indent=2,
+                    )
+                raise req_err
 
             data = self._parse_response_data(response)
 
@@ -549,6 +611,14 @@ DO NOT use this action directly without first trying make_http_request!""",
                 except Exception:
                     # If parsing fails, include raw header
                     payment_proof = {"raw": payment_response_header}
+
+            self._settle_spend_reservation(
+                active_reservation,
+                response_ok=200 <= response.status_code < 300,
+                status_code=response.status_code,
+                payment_created=created_payment is not None,
+                payment_proof=payment_proof,
+            )
 
             if not 200 <= response.status_code < 300:
                 settlement = self._describe_settlement(created_payment is not None, payment_proof)
@@ -672,16 +742,6 @@ Unless specifically instructed otherwise, prefer the two-step approach with make
                     indent=2,
                 )
 
-            # Create x402 client with appropriate signer
-            client = self._create_x402_client(wallet_provider)
-            payment_created = False
-
-            def record_payment_created(_context: Any) -> None:
-                nonlocal payment_created
-                payment_created = True
-
-            client.on_after_payment_creation(record_payment_created)
-
             # Build URL with query params and determine if body is allowed
             final_url = build_url_with_params(url, args.get("query_params"))
             method = args.get("method") or "GET"
@@ -693,14 +753,68 @@ Unless specifically instructed otherwise, prefer the two-step approach with make
             if can_have_body and body:
                 headers["Content-Type"] = "application/json"
 
-            session = x402_requests(client)
-            response = session.request(
-                method=method,
-                url=final_url,
-                headers=headers,
-                json=body if can_have_body and body else None,
-                allow_redirects=False,
+            active_reservation: dict[str, Any] | None = None
+            policy_abort_reason: str | None = None
+
+            def _record_reservation(res_state: dict[str, Any]) -> None:
+                nonlocal active_reservation
+                active_reservation = res_state
+
+            def _record_abort(reason: str) -> None:
+                nonlocal policy_abort_reason
+                policy_abort_reason = reason
+
+            # Create x402 client with appropriate signer, spend controls, and live pre-sign guardrails
+            client = self._create_x402_client(
+                wallet_provider,
+                request_url=final_url,
+                on_reservation=_record_reservation,
+                on_abort=_record_abort,
             )
+            payment_created = False
+
+            def record_payment_created(_context: Any) -> None:
+                nonlocal payment_created
+                payment_created = True
+
+            if hasattr(client, "on_after_payment_creation"):
+                client.on_after_payment_creation(record_payment_created)
+
+            session = x402_requests(client)
+            try:
+                response = session.request(
+                    method=method,
+                    url=final_url,
+                    headers=headers,
+                    json=body if can_have_body and body else None,
+                    allow_redirects=False,
+                )
+            except Exception as req_err:
+                if (
+                    active_reservation
+                    and active_reservation.get("reservationId")
+                    and self._spend_ledger is not None
+                ):
+                    max_failures, cooldown_ms = self._resolve_circuit_breaker_settings()
+                    self._spend_ledger.release(
+                        active_reservation["reservationId"],
+                        record_failure=True,
+                        failure_reason="network_error_after_sign",
+                        retain_outlay_in_budget=payment_created,
+                        max_consecutive_failures=max_failures,
+                        cooldown_ms=cooldown_ms,
+                    )
+                if policy_abort_reason:
+                    return json.dumps(
+                        {
+                            "error": True,
+                            "message": "Payment blocked by policy",
+                            "details": policy_abort_reason,
+                            "url": final_url,
+                        },
+                        indent=2,
+                    )
+                raise req_err
 
             data = self._parse_response_data(response)
 
@@ -716,6 +830,14 @@ Unless specifically instructed otherwise, prefer the two-step approach with make
                 except Exception:
                     # If parsing fails, include raw header
                     payment_proof = {"raw": payment_response_header}
+
+            self._settle_spend_reservation(
+                active_reservation,
+                response_ok=200 <= response.status_code < 300,
+                status_code=response.status_code,
+                payment_created=payment_created,
+                payment_proof=payment_proof,
+            )
 
             if not 200 <= response.status_code < 300:
                 settlement = self._describe_settlement(payment_created, payment_proof)
@@ -971,18 +1093,27 @@ These are the only services that can be called using make_http_request or make_h
         self,
         wallet_provider: EvmWalletProvider,
         selected_payment_option: PaymentOptionSchema | None = None,
+        *,
+        request_url: str | None = None,
+        expected_option: PaymentOptionSchema | None = None,
+        on_reservation: Callable[[dict[str, Any]], None] | None = None,
+        on_abort: Callable[[str], None] | None = None,
     ) -> x402ClientSync:
-        """Create an x402 client configured for the given wallet provider.
+        """Create an x402 client configured for the given wallet provider and pre-sign guardrails.
 
         Args:
-            wallet_provider: The wallet provider to configure the client for
-            selected_payment_option: Approved option to bind to fresh 402 requirements, if any
+            wallet_provider: The wallet provider to configure the client for.
+            selected_payment_option: Approved option to bind to fresh 402 requirements, if any.
+            request_url: Target request URL for live 402 pre-sign validation.
+            expected_option: Optional pre-approved payment option from retry flow.
+            on_reservation: Optional callback invoked when spend budget is reserved.
+            on_abort: Optional callback invoked when pre-sign policy aborts signing.
 
         Returns:
-            Configured x402ClientSync, capped at max_payment_usdc per payment
+            Configured x402ClientSync, capped at max_payment_usdc per payment.
 
         Raises:
-            ValueError: If max_payment_usdc is not a non-negative finite number
+            ValueError: If max_payment_usdc is not a non-negative finite number.
 
         """
         max_payment_usdc = self._config.max_payment_usdc
@@ -990,6 +1121,10 @@ These are the only services that can be called using make_http_request or make_h
             raise ValueError(
                 f"Invalid max_payment_usdc {max_payment_usdc!r}: must be a non-negative finite number"
             )
+
+        effective_selected_option = (
+            selected_payment_option if selected_payment_option is not None else expected_option
+        )
 
         client = x402ClientSync()
         # Enforced by x402 against the requirements the server returns (the ones actually signed).
@@ -1004,9 +1139,9 @@ These are the only services that can be called using make_http_request or make_h
                 if requirement.network not in wallet_networks:
                     continue
                 if (
-                    selected_payment_option is not None
+                    effective_selected_option is not None
                     and not self._matches_selected_payment_option(
-                        version, requirement, selected_payment_option
+                        version, requirement, effective_selected_option
                     )
                 ):
                     continue
@@ -1016,7 +1151,163 @@ These are the only services that can be called using make_http_request or make_h
         client.register_policy(payment_policy)
         signer = wallet_provider.to_signer()
         register_exact_evm_client(client, EthAccountSigner(signer))
+
+        if request_url and hasattr(client, "on_before_payment_creation"):
+
+            def _before_hook(context: PaymentCreationContext) -> AbortResult | None:
+                def _abort(reason: str) -> AbortResult:
+                    if on_abort is not None:
+                        on_abort(reason)
+                    return AbortResult(reason=reason)
+
+                sel = context.selected_requirements
+                req_dict: dict[str, Any] = (
+                    sel.model_dump(by_alias=True) if hasattr(sel, "model_dump") else dict(sel)
+                )
+                live_scheme = str(req_dict.get("scheme") or "")
+                live_asset = str(req_dict.get("asset") or "")
+                live_network = str(req_dict.get("network") or "")
+                live_pay_to = req_dict.get("payTo") or req_dict.get("pay_to")
+                live_amount = str(
+                    req_dict.get("maxAmountRequired")
+                    or req_dict.get("max_amount_required")
+                    or req_dict.get("amount")
+                    or "0"
+                )
+
+                if not is_usdc_asset(live_asset, wallet_provider):
+                    return _abort(
+                        f'Only USDC payments are supported; live 402 challenge requested asset "{live_asset}".'
+                    )
+
+                limit_check = validate_payment_limit(live_amount, self._config.max_payment_usdc)
+                if not limit_check["is_valid"]:
+                    return _abort(
+                        f'Live 402 payment of {limit_check["requested_amount"]} USDC exceeds max_payment_usdc ({limit_check["max_amount"]} USDC).'
+                    )
+
+                if live_network not in wallet_networks:
+                    return _abort(
+                        f'Live 402 network "{live_network}" does not match wallet networks ({", ".join(wallet_networks)}).'
+                    )
+
+                if effective_selected_option is not None:
+                    if (
+                        effective_selected_option.scheme
+                        and live_scheme != effective_selected_option.scheme
+                    ):
+                        return _abort(
+                            f'Live 402 scheme "{live_scheme}" does not match approved scheme "{effective_selected_option.scheme}".'
+                        )
+                    if (
+                        effective_selected_option.network
+                        and live_network != effective_selected_option.network
+                    ):
+                        return _abort(
+                            f'Live 402 network "{live_network}" does not match approved network "{effective_selected_option.network}".'
+                        )
+                    if (
+                        effective_selected_option.asset
+                        and live_asset.lower() != effective_selected_option.asset.lower()
+                    ):
+                        return _abort(
+                            f'Live 402 asset "{live_asset}" does not match approved asset "{effective_selected_option.asset}".'
+                        )
+                    if effective_selected_option.pay_to and isinstance(live_pay_to, str):
+                        matches_pay_to = (
+                            live_pay_to.lower() == effective_selected_option.pay_to.lower()
+                            if effective_selected_option.pay_to.startswith("0x")
+                            else live_pay_to == effective_selected_option.pay_to
+                        )
+                        if not matches_pay_to:
+                            return _abort(
+                                f'Live 402 payTo "{live_pay_to}" does not match approved payTo "{effective_selected_option.pay_to}".'
+                            )
+                    exp_max = (
+                        effective_selected_option.max_amount_required
+                        or effective_selected_option.amount
+                    )
+                    if (
+                        exp_max
+                        and exp_max.isdigit()
+                        and live_amount.isdigit()
+                        and int(live_amount) > int(exp_max)
+                    ):
+                        return _abort(
+                            f"Live 402 amount ({live_amount}) exceeds approved amount ({exp_max})."
+                        )
+
+                if self._config.spend_policy is not None:
+                    decision = evaluate_x402_pre_sign_policy(
+                        request_url,
+                        req_dict,
+                        self._config.spend_policy,
+                        self._spend_ledger,
+                    )
+                    if not decision["allow"]:
+                        return _abort(f'[{decision["code"]}] {decision["reason"]}')
+                    if on_reservation is not None:
+                        on_reservation(
+                            {
+                                "reservationId": decision["reservationId"],
+                                "challenge": decision["challenge"],
+                                "origin": decision["origin"],
+                            }
+                        )
+                return None
+
+            client.on_before_payment_creation(_before_hook)
+
         return client
+
+    def _resolve_circuit_breaker_settings(self) -> tuple[int, int]:
+        """Resolve circuit-breaker threshold and cooldown duration from spend_policy."""
+        policy = self._config.spend_policy
+        if isinstance(policy, X402SpendPolicy):
+            return policy.max_consecutive_failures, policy.cooldown_ms
+        if isinstance(policy, dict):
+            max_failures = int(
+                policy.get(
+                    "max_consecutive_failures",
+                    policy.get("maxConsecutiveFailures", DEFAULT_MAX_CONSECUTIVE_FAILURES),
+                )
+            )
+            cooldown_ms = int(
+                policy.get("cooldown_ms", policy.get("cooldownMs", DEFAULT_COOLDOWN_MS))
+            )
+            return max_failures, cooldown_ms
+        return DEFAULT_MAX_CONSECUTIVE_FAILURES, DEFAULT_COOLDOWN_MS
+
+    def _settle_spend_reservation(
+        self,
+        reservation: dict[str, Any] | None,
+        *,
+        response_ok: bool,
+        status_code: int,
+        payment_created: bool,
+        payment_proof: dict[str, Any] | None,
+    ) -> None:
+        """Commit or release an active spend ledger reservation based on HTTP and settlement state."""
+        if not reservation or not reservation.get("reservationId") or self._spend_ledger is None:
+            return
+
+        if response_ok:
+            self._spend_ledger.commit(reservation["reservationId"])
+            return
+
+        settled = payment_proof.get("success") if isinstance(payment_proof, dict) else None
+        retain_outlay = (
+            True if settled is True else (False if settled is False else payment_created)
+        )
+        max_failures, cooldown_ms = self._resolve_circuit_breaker_settings()
+        self._spend_ledger.release(
+            reservation["reservationId"],
+            record_failure=True,
+            failure_reason=f"http_{status_code}",
+            retain_outlay_in_budget=retain_outlay,
+            max_consecutive_failures=max_failures,
+            cooldown_ms=cooldown_ms,
+        )
 
     def _parse_response_data(self, response: requests.Response) -> Any:
         """Parse response data based on content type.

@@ -1,4 +1,5 @@
 import { X402ActionProvider } from "./x402ActionProvider";
+import { createMemoryX402SpendLedger } from "./spendPolicy";
 import { EvmWalletProvider } from "../../wallet-providers";
 import { Network } from "../../network";
 import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
@@ -25,6 +26,7 @@ const mockX402Client = {
   setSpendControls: jest.fn(),
   registerPolicy: jest.fn(),
   onAfterPaymentCreation: jest.fn(),
+  onBeforePaymentCreation: jest.fn(),
 };
 
 // Mock utils functions
@@ -1053,6 +1055,197 @@ describe("X402ActionProvider", () => {
 
       const parsedResult = JSON.parse(result);
       expect(parsedResult.error).toBe(true);
+    });
+  });
+
+  describe("native pre-sign spendPolicy and SpendLedger", () => {
+    const SELLER_PAY_TO = "0x209693Bc6afc0C5328bA36FaF03C514EF312287C";
+    const USDC_SEPOLIA = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+
+    it("blocks live 402 unauthorized payTo before signing in makeHttpRequestWithX402", async () => {
+      let registeredHook:
+        | ((ctx: {
+            paymentRequired: unknown;
+            selectedRequirements: Record<string, unknown>;
+          }) => Promise<void | { abort: true; reason: string }>)
+        | undefined;
+
+      const hookableClient = {
+        registerScheme: jest.fn(),
+        setSpendControls: jest.fn(),
+        registerPolicy: jest.fn(),
+        onAfterPaymentCreation: jest.fn(),
+        onBeforePaymentCreation: jest.fn(cb => {
+          registeredHook = cb;
+          return hookableClient;
+        }),
+      };
+      jest
+        .mocked(x402Client)
+        .mockImplementationOnce(() => hookableClient as unknown as InstanceType<typeof x402Client>);
+
+      mockFetchWithPayment.mockImplementationOnce(async () => {
+        const res = await registeredHook?.({
+          paymentRequired: MOCK_PAYMENT_INFO_RESPONSE,
+          selectedRequirements: {
+            scheme: "exact",
+            network: "base-sepolia",
+            asset: USDC_SEPOLIA,
+            amount: "10000",
+            payTo: "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+          },
+        });
+        if (res && "abort" in res && res.abort) {
+          throw new Error(res.reason);
+        }
+        return createMockResponse({ status: 200, data: { ok: true } });
+      });
+
+      const guardedProvider = new X402ActionProvider({
+        registeredServices: ["https://www.x402.org"],
+        spendPolicy: {
+          allowedPayTo: [SELLER_PAY_TO],
+          maxPerCallAtomic: "50000",
+        },
+      });
+
+      const raw = await guardedProvider.makeHttpRequestWithX402(
+        makeMockWalletProvider("base-sepolia"),
+        {
+          url: "https://www.x402.org/protected",
+          method: "GET",
+          headers: null,
+          queryParams: null,
+          body: null,
+        },
+      );
+
+      expect(wrapFetchWithPayment).toHaveBeenCalledWith(mockNoRedirectFetch, hookableClient);
+      expect(hookableClient.setSpendControls).toHaveBeenCalledWith({ maxAmountPerPayment: 1.0 });
+
+      const parsed = JSON.parse(raw);
+      expect(parsed.error).toBe(true);
+      expect(parsed.message).toBe("Payment blocked by policy");
+      expect(parsed.details).toContain("untrusted_pay_to");
+    });
+
+    it("commits SpendLedger on 2xx, enforces session caps, and handles settled vs unsettled errors", async () => {
+      const ledger = createMemoryX402SpendLedger();
+      const guardedProvider = new X402ActionProvider({
+        registeredServices: ["https://www.x402.org"],
+        spendPolicy: {
+          allowedPayTo: [SELLER_PAY_TO],
+          maxSessionAtomic: "20000",
+        },
+        spendLedger: ledger,
+      });
+
+      const runRetry = async (responseStatus: number, paymentProof?: Record<string, unknown>) => {
+        let beforeHook:
+          | ((ctx: {
+              paymentRequired: unknown;
+              selectedRequirements: Record<string, unknown>;
+            }) => Promise<void | { abort: true; reason: string }>)
+          | undefined;
+        let afterHook:
+          | ((ctx: {
+              paymentRequired: { x402Version: number };
+              selectedRequirements: Record<string, unknown>;
+              paymentPayload: Record<string, unknown>;
+            }) => Promise<void>)
+          | undefined;
+
+        const hookableClient = {
+          registerScheme: jest.fn(),
+          setSpendControls: jest.fn(),
+          registerPolicy: jest.fn(),
+          onBeforePaymentCreation: jest.fn(cb => {
+            beforeHook = cb;
+            return hookableClient;
+          }),
+          onAfterPaymentCreation: jest.fn(cb => {
+            afterHook = cb;
+            return hookableClient;
+          }),
+        };
+        jest
+          .mocked(x402Client)
+          .mockImplementationOnce(
+            () => hookableClient as unknown as InstanceType<typeof x402Client>,
+          );
+
+        mockFetchWithPayment.mockImplementationOnce(async () => {
+          const req = {
+            scheme: "exact",
+            network: "base-sepolia",
+            asset: USDC_SEPOLIA,
+            maxAmountRequired: "10000",
+            payTo: SELLER_PAY_TO,
+          };
+          const res = await beforeHook?.({
+            paymentRequired: { x402Version: 1 },
+            selectedRequirements: req,
+          });
+          if (res && "abort" in res && res.abort) {
+            throw new Error(res.reason);
+          }
+          await afterHook?.({
+            paymentRequired: { x402Version: 1 },
+            selectedRequirements: req,
+            paymentPayload: { payload: { authorization: { value: "10000", to: SELLER_PAY_TO } } },
+          });
+          const headers: Record<string, string> = { "content-type": "application/json" };
+          if (paymentProof) {
+            headers["payment-response"] = btoa(JSON.stringify(paymentProof));
+          }
+          return createMockResponse({
+            status: responseStatus,
+            data: { ok: responseStatus >= 200 && responseStatus < 300 },
+            headers,
+          });
+        });
+
+        return JSON.parse(
+          await guardedProvider.retryWithX402(makeMockWalletProvider("base-sepolia"), {
+            url: "https://www.x402.org/protected",
+            method: "GET",
+            headers: null,
+            queryParams: null,
+            body: null,
+            selectedPaymentOption: {
+              scheme: "exact",
+              network: "base-sepolia",
+              asset: USDC_SEPOLIA,
+              maxAmountRequired: "10000",
+              amount: null,
+              price: null,
+              payTo: SELLER_PAY_TO,
+            },
+          }),
+        );
+      };
+
+      // 1. 200 OK commits 10000 atomic
+      const ok = await runRetry(200, { success: true, transaction: "0x1" });
+      expect(ok.status).toBe("success");
+      expect(ledger.snapshot().committedSessionAtomic).toBe(10_000n);
+
+      // 2. 402 with paymentProof.success === false releases reservation without consuming session budget
+      const unsettled = await runRetry(402, { success: false });
+      expect(unsettled.status).toBe("error");
+      expect(ledger.snapshot().committedSessionAtomic).toBe(10_000n);
+      expect(ledger.snapshot().reservedSessionAtomic).toBe(0n);
+
+      // 3. 500 with paymentProof.success === true retains outlay in committed budget (now 20000)
+      const settledErr = await runRetry(500, { success: true });
+      expect(settledErr.status).toBe("error");
+      expect(ledger.snapshot().committedSessionAtomic).toBe(20_000n);
+
+      // 4. Next call for 10000 would reach 30000 > maxSessionAtomic (20000) and aborts pre-sign
+      const capped = await runRetry(200, { success: true });
+      expect(capped.error).toBe(true);
+      expect(capped.message).toBe("Payment blocked by policy");
+      expect(capped.details).toContain("session_cap_exceeded");
     });
   });
 });
