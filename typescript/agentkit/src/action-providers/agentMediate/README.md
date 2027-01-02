@@ -23,10 +23,10 @@ const agentKit = await AgentKit.from({
 
 | Environment Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `AGENT_MEDIATE_URL` | No | `https://api.ai-agents-mediation.com` | Agent-Mediate API base URL |
+| `AGENT_MEDIATE_URL` | No | `https://api.ai-agents-mediation.com` | Agent-Mediate `https://` API base URL |
 | `AGENT_MEDIATE_PLATFORM_DID` | No | `did:key:z6Mkg7r4aHyPrNKYy1gbWGXu15VgyN9fCbhqKVwftdhHxJ3W` | Out-of-band pinned platform `did:key` |
 | `AGENT_MEDIATE_EXPECTED_RULES_HASH` | No | Current SDK `RULES_HASH` (`v1.4.0`) | Pinned 64-char hex mechanism `RULES_HASH` |
-| `AGENT_MEDIATE_AGENT_KEY_FILE` | Recommended | Ephemeral in-memory key | Path to persistent Ed25519 PKCS#8 PEM agent identity |
+| `AGENT_MEDIATE_AGENT_KEY_PEM` | Recommended | Ephemeral in-memory key | Persistent Ed25519 PKCS#8 PEM private key string (or pass `config.agentKeyPem`) |
 
 ## Actions
 
