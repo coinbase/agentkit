@@ -10,6 +10,7 @@ agichainai/
 ├── agichainaiActionProvider.test.ts # Tests
 ├── constants.ts                     # API URL, router allowlist, pay assets
 ├── schemas.ts                       # Action schemas
+├── utils.ts                         # Field allowlist and capped JSON reading
 ├── index.ts                         # Main exports
 └── README.md                        # Documentation
 ```
@@ -26,9 +27,15 @@ The swap transaction is built by the API, so the provider checks it before signi
 
 - the router must be on an allowlist (default: Velora/ParaSwap Augustus v6.2)
 - the transaction must be built for this wallet, and its ETH value must equal the requested amount (zero when paying with a token)
+- an approval transaction must succeed before the swap is sent
 - an approval must be `approve(router, exactAmount)` on the token being sent; unlimited approvals are refused
 
 A 0.1% fee is taken inside the swap by the aggregator router and is shown in the result.
+
+## Handling of API responses
+
+- https only, 30 second timeout, redirects refused, responses over 256 KB rejected
+- only allowlisted fields are returned to the agent, and every string is sanitized and cut to a maximum length
 
 ## Configuration
 

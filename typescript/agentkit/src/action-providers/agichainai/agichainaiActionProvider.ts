@@ -3,20 +3,76 @@ import { decodeFunctionData, erc20Abi, getAddress, Hex, parseUnits } from "viem"
 import { ActionProvider } from "../actionProvider";
 import { CreateAction } from "../actionDecorator";
 import { Network } from "../../network";
+import { sanitizeOnchainMetadata } from "../../utils";
 import { EvmWalletProvider } from "../../wallet-providers";
 import { CheckCounterpartySchema, CheckTokenSafetySchema, GuardedSwapSchema } from "./schemas";
+import { pickFields, readJsonCapped, Shape } from "./utils";
 import {
   AGICHAINAI_API_URL,
   DEFAULT_ALLOWED_ROUTERS,
+  MAX_RESPONSE_BYTES,
   PAY_ASSETS,
+  REQUEST_TIMEOUT_MS,
   SUPPORTED_NETWORKS,
 } from "./constants";
+
+// Only these fields of an API response ever reach the agent; every string is sanitized and cut.
+const TOKEN_CHECK_SHAPE: Shape = {
+  token: { address: 42, name: 50, symbol: 50, decimals: "number" },
+  verdict: 20,
+  score: "number",
+  risks: [40],
+  honeypot: "boolean",
+  sellTaxPct: "number",
+  rugRisk: 20,
+  age: { olderThan30Days: "boolean", days: "number", unknown: "boolean" },
+};
+
+const COUNTERPARTY_SHAPE: Shape = {
+  query: 200,
+  verdict: 20,
+  score: "number",
+  recommendation: 40,
+  meaning: 300,
+  records: [
+    {
+      address: 42,
+      verdict: 20,
+      score: "number",
+      payingCustomers: "number",
+      returningCustomers: "number",
+      availability: "number",
+      medianMs: "number",
+      risks: [40],
+    },
+  ],
+  updatedAt: 40,
+};
+
+const SWAP_SUMMARY_SHAPE: Shape = {
+  decision: 30,
+  reason: 300,
+  tokenCheck: { verdict: 20, score: "number", risks: [{ level: 20, code: 40 }] },
+  warnings: [200],
+  quote: {
+    amountIn: 80,
+    amountOut: 80,
+    minAmountOut: 80,
+    slippageBps: "number",
+    amountInUsd: "number",
+    amountOutUsd: "number",
+    priceImpactPlusFee: "number",
+    gasUsd: "number",
+    route: 60,
+  },
+  fee: { bps: "number", paidIn: 60 },
+};
 
 /**
  * Configuration for the AgiChainAiActionProvider.
  */
 export interface AgiChainAiActionProviderConfig {
-  /** API base URL. Defaults to the public AGIChainAI endpoint. */
+  /** API base URL, https only. Defaults to the public AGIChainAI endpoint. */
   apiUrl?: string;
   /** Routers the guarded swap may send to. Defaults to Velora (ParaSwap) Augustus v6.2. */
   allowedRouters?: string[];
@@ -39,7 +95,9 @@ export class AgiChainAiActionProvider extends ActionProvider<EvmWalletProvider> 
    */
   constructor(config: AgiChainAiActionProviderConfig = {}) {
     super("agichainai", []);
-    this.#apiUrl = (config.apiUrl || AGICHAINAI_API_URL).replace(/\/$/, "");
+    const apiUrl = new URL(config.apiUrl || AGICHAINAI_API_URL);
+    if (apiUrl.protocol !== "https:") throw new Error("apiUrl must use https://");
+    this.#apiUrl = apiUrl.href.replace(/\/+$/, "");
     this.#routers = new Set(
       (config.allowedRouters || DEFAULT_ALLOWED_ROUTERS).map(a => getAddress(a)),
     );
@@ -76,20 +134,7 @@ Important notes:
   async checkTokenSafety(args: z.infer<typeof CheckTokenSafetySchema>): Promise<string> {
     try {
       const j = await this.#get(`/token-check/lite?token=${args.tokenAddress}`);
-      return JSON.stringify(
-        {
-          token: j.token,
-          verdict: j.verdict,
-          score: j.score,
-          risks: j.risks,
-          honeypot: j.honeypot,
-          sellTaxPct: j.sellTaxPct,
-          rugRisk: j.rugRisk,
-          age: j.age,
-        },
-        null,
-        2,
-      );
+      return JSON.stringify(pickFields(j, TOKEN_CHECK_SHAPE), null, 2);
     } catch (error) {
       return `Error checking token: ${error instanceof Error ? error.message : String(error)}`;
     }
@@ -124,10 +169,7 @@ Important notes:
   async checkCounterparty(args: z.infer<typeof CheckCounterpartySchema>): Promise<string> {
     try {
       const j = await this.#get(`/agent-check/lite?q=${encodeURIComponent(args.query)}`);
-      delete j.full;
-      delete j.fullPrice;
-      delete j.remainingToday;
-      return JSON.stringify(j, null, 2);
+      return JSON.stringify(pickFields(j, COUNTERPARTY_SHAPE), null, 2);
     } catch (error) {
       return `Error checking counterparty: ${error instanceof Error ? error.message : String(error)}`;
     }
@@ -201,14 +243,7 @@ Important notes:
       if (args.acceptRisk) params.set("acceptRisk", "true");
 
       const j = await this.#get(`/swap/guarded?${params}`);
-      const summary = {
-        decision: j.decision,
-        reason: j.reason,
-        tokenCheck: j.tokenCheck,
-        warnings: j.warnings,
-        quote: j.quote,
-        fee: j.fee ? { bps: j.fee.bps, paidIn: j.fee.paidIn } : undefined,
-      };
+      const summary = pickFields(j, SWAP_SUMMARY_SHAPE);
       if (!j.transaction) {
         return `No swap sent.\n${JSON.stringify(summary, null, 2)}`;
       }
@@ -243,7 +278,10 @@ Important notes:
           to: getAddress(j.approval.to),
           data: j.approval.data as Hex,
         });
-        await walletProvider.waitForTransactionReceipt(approveHash);
+        const approveReceipt = await walletProvider.waitForTransactionReceipt(approveHash);
+        if (approveReceipt?.status !== "success") {
+          return `Approval did not succeed, no swap sent. Transaction hash: ${approveHash}\n${JSON.stringify(summary, null, 2)}`;
+        }
       }
 
       const hash = await walletProvider.sendTransaction({
@@ -277,17 +315,18 @@ Important notes:
    * @returns The parsed response body.
    */
   async #get(path: string) {
-    const response = await fetch(`${this.#apiUrl}${path}`);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let body: Record<string, any> = {};
-    try {
-      body = await response.json();
-    } catch {
-      // ignore
-    }
+    const response = await fetch(`${this.#apiUrl}${path}`, {
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      redirect: "error",
+    });
+    if (response.status === 429) throw new Error("daily free limit reached, try again tomorrow");
+    const body = await readJsonCapped(response, MAX_RESPONSE_BYTES);
     if (!response.ok) {
-      if (response.status === 429) throw new Error("daily free limit reached, try again tomorrow");
-      throw new Error(`${body.error || "request failed"} (HTTP ${response.status})`);
+      const message =
+        typeof body.error === "string"
+          ? sanitizeOnchainMetadata(body.error, 200)
+          : "request failed";
+      throw new Error(`${message} (HTTP ${response.status})`);
     }
     return body;
   }

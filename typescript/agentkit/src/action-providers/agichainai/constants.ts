@@ -19,3 +19,9 @@ export const PAY_ASSETS = {
 } as const;
 
 export type PayAsset = keyof typeof PAY_ASSETS;
+
+/** Time limit for a single API request. */
+export const REQUEST_TIMEOUT_MS = 30_000;
+
+/** Largest API response that is read; anything bigger is rejected. */
+export const MAX_RESPONSE_BYTES = 256 * 1024;
