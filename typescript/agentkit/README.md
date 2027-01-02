@@ -485,6 +485,23 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Landed</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>get_cheapest_swap_quote</code></td>
+    <td width="768">Prices a swap or cross-chain bridge with several providers at once through Landed and returns the cheapest by what arrives.</td>
+</tr>
+<tr>
+    <td width="200"><code>swap_or_bridge</code></td>
+    <td width="768">Swaps or bridges tokens from the wallet at the cheapest price Landed finds, to EVM or non-EVM chains.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_swap_status</code></td>
+    <td width="768">Checks the progress of a swap or bridge made with swap_or_bridge.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Messari</strong></summary>
 <table width="100%">
 <tr>
