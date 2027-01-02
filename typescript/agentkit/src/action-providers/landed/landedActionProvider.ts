@@ -9,6 +9,7 @@ import { sanitizeOnchainMetadata } from "../../utils";
 import {
   LANDED_API_URL,
   LANDED_ASSETS_TTL_MS,
+  LANDED_MAX_RESPONSE_BYTES,
   LANDED_REQUEST_TIMEOUT_MS,
   NETWORK_ID_TO_LANDED_CHAIN,
   TX_HASH_PLACEHOLDER,
@@ -38,7 +39,7 @@ export interface LandedActionProviderConfig {
   apiKey?: string;
 
   /**
-   * The base URL of the Landed API. Defaults to the public API.
+   * The base URL of the Landed API. Defaults to the public API. Must use https.
    */
   baseUrl?: string;
 }
@@ -74,6 +75,47 @@ class LandedApiError extends Error {
 }
 
 /**
+ * Checks a base URL is https, as requests to it carry the API key and its answers become transactions.
+ *
+ * @param baseUrl - The URL to check.
+ * @returns The URL without trailing slashes.
+ */
+function secureBaseUrl(baseUrl: string): string {
+  if (!URL.canParse(baseUrl) || new URL(baseUrl).protocol !== "https:") {
+    throw new Error("Landed baseUrl must be a valid https URL");
+  }
+  return baseUrl.replace(/\/+$/, "");
+}
+
+/**
+ * Reads a response's text, and stops as soon as it goes over the limit.
+ *
+ * @param response - The response to read.
+ * @returns The body as text.
+ */
+async function readCapped(response: Response): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > LANDED_MAX_RESPONSE_BYTES) {
+      await reader.cancel();
+      throw new LandedApiError(
+        "Landed API returned a response that is too large",
+        "RESPONSE_TOO_LARGE",
+        response.status,
+      );
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
+/**
  * LandedActionProvider prices a swap or bridge across several providers at once and makes it with the
  * agent's EVM wallet, through the Landed API (https://landedfx.com).
  */
@@ -88,11 +130,12 @@ export class LandedActionProvider extends ActionProvider<EvmWalletProvider> {
    * Constructor for the LandedActionProvider.
    *
    * @param config - Configuration for the provider.
+   * @throws If baseUrl is not a valid https URL.
    */
   constructor(config: LandedActionProviderConfig = {}) {
     super("landed", []);
     this.#apiKey = config.apiKey || process.env.LANDED_API_KEY || undefined;
-    this.#baseUrl = (config.baseUrl || LANDED_API_URL).replace(/\/+$/, "");
+    this.#baseUrl = secureBaseUrl(config.baseUrl || LANDED_API_URL);
   }
 
   /**
@@ -401,9 +444,9 @@ Important notes:
       const status = await this.request<LandedStatus>("GET", `/swap/status?${query}`);
       return JSON.stringify({
         success: true,
-        provider: status.provider,
-        trackingId: status.id,
-        state: status.state,
+        provider: this.clean(status.provider),
+        trackingId: this.clean(status.id),
+        state: this.clean(status.state),
         final: status.final,
         originTxs: status.originTxs,
         destinationTxs: status.destinationTxs,
@@ -760,12 +803,15 @@ Important notes:
         ...headers,
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      // A redirect could carry the API key, or the answer, to somewhere else.
+      redirect: "error",
       signal: AbortSignal.timeout(LANDED_REQUEST_TIMEOUT_MS),
     });
 
+    const text = await readCapped(response);
     let envelope: LandedEnvelope<T> | undefined;
     try {
-      envelope = (await response.json()) as LandedEnvelope<T>;
+      envelope = JSON.parse(text) as LandedEnvelope<T>;
     } catch {
       envelope = undefined;
     }
@@ -788,13 +834,15 @@ Important notes:
    */
   private summarizeQuote(quote: LandedQuote) {
     return {
-      provider: quote.provider,
+      provider: this.clean(quote.provider),
       amountOut: quote.amountOut,
       minAmountOut: quote.minAmountOut,
       allInCostBps: quote.allInBps,
       originGasUsd: quote.originGasUsd ?? null,
       timeEstimateSec: quote.timeEstimateSec ?? null,
-      ...(quote.via ? { via: quote.via } : {}),
+      ...(quote.via
+        ? { via: { asset: this.clean(quote.via.asset), provider: this.clean(quote.via.provider) } }
+        : {}),
     };
   }
 
@@ -806,15 +854,15 @@ Important notes:
    */
   private summarizeOrder(order: LandedOrder) {
     return {
-      orderId: order.orderId,
-      provider: order.provider,
+      orderId: this.clean(order.orderId),
+      provider: this.clean(order.provider),
       from: order.from,
       to: order.to,
       amountIn: order.amountInExact ?? order.amountIn,
       expectedAmountOut: order.amountOut,
       minAmountOut: order.minAmountOut,
       depositAddress: order.depositAddress,
-      state: order.state,
+      state: this.clean(order.state),
       final: order.final,
       originTxs: order.originTxs,
       destinationTxs: order.destinationTxs,

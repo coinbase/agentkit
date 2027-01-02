@@ -1,6 +1,7 @@
 import { decodeFunctionData, erc20Abi } from "viem";
 import { EvmWalletProvider } from "../../wallet-providers";
 import { LandedActionProvider, landedActionProvider } from "./landedActionProvider";
+import { LANDED_MAX_RESPONSE_BYTES } from "./constants";
 import { GetCheapestSwapQuoteSchema, SwapOrBridgeSchema } from "./schemas";
 
 const WALLET = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045";
@@ -158,7 +159,7 @@ function mockApi(routes: Record<string, Route>) {
     const route = routes[key];
     if (!route) throw new Error(`Unexpected request ${key}`);
     const status = route.status ?? 200;
-    return { ok: status < 400, status, json: async () => route.body } as Response;
+    return new Response(JSON.stringify(route.body), { status });
   });
   global.fetch = fetchMock as unknown as typeof fetch;
   return fetchMock;
@@ -287,6 +288,53 @@ describe("LandedActionProvider", () => {
     });
     const headers = (global.fetch as jest.Mock).mock.calls[0][1].headers;
     expect(headers["x-api-key"]).toBe("env-key");
+  });
+
+  describe("requests", () => {
+    const status = { orderId: null, provider: "near", trackingId: DEPOSIT };
+
+    it.each([
+      "http://api.landedfx.com/api/v1",
+      "ftp://api.landedfx.com",
+      "api.landedfx.com",
+      "//x",
+    ])("rejects the base URL %s", baseUrl => {
+      expect(() => landedActionProvider({ baseUrl })).toThrow("must be a valid https URL");
+    });
+
+    it("accepts an https base URL, with or without a trailing slash", async () => {
+      const fetchMock = mockApi({ "GET /swap/status": ok({}) });
+      await landedActionProvider({ baseUrl: "https://example.com/api/v1/" }).getSwapStatus(status);
+      expect(String(fetchMock.mock.calls[0][0])).toMatch(
+        /^https:\/\/example\.com\/api\/v1\/swap\/status\?/,
+      );
+    });
+
+    it("refuses redirects", async () => {
+      const fetchMock = mockApi({ "GET /swap/status": ok({}) });
+      await provider.getSwapStatus(status);
+      expect(fetchMock.mock.calls[0][1]?.redirect).toBe("error");
+    });
+
+    it("stops reading a response that is too large", async () => {
+      const chunk = new Uint8Array(LANDED_MAX_RESPONSE_BYTES / 4);
+      let sent = 0;
+      const cancel = jest.fn();
+      const endless = new ReadableStream<Uint8Array>({
+        pull: controller => {
+          sent++;
+          controller.enqueue(chunk);
+        },
+        cancel,
+      });
+      global.fetch = jest.fn(async () => new Response(endless)) as unknown as typeof fetch;
+
+      const response = JSON.parse(await provider.getSwapStatus(status));
+
+      expect(response).toMatchObject({ success: false, reason: "RESPONSE_TOO_LARGE" });
+      expect(cancel).toHaveBeenCalled();
+      expect(sent).toBeLessThan(10);
+    });
   });
 
   describe("getCheapestSwapQuote", () => {
@@ -783,6 +831,25 @@ describe("LandedActionProvider", () => {
         final: true,
         amountOut: 24.98,
       });
+    });
+
+    it("strips unsafe characters from what the API returns", async () => {
+      mockApi({
+        "GET /swap/status": ok({
+          provider: "ne\u200bar",
+          id: "a\u0000b",
+          state: "suc\u202ecess",
+          final: true,
+          originTxs: [],
+          destinationTxs: [],
+        }),
+      });
+
+      const response = JSON.parse(
+        await provider.getSwapStatus({ orderId: null, provider: "near", trackingId: "ab" }),
+      );
+
+      expect(response).toMatchObject({ provider: "near", trackingId: "ab", state: "success" });
     });
 
     it("reads an order with an API key", async () => {
