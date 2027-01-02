@@ -485,6 +485,39 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Ingravity</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>ingravity_fast_ping</code></td>
+    <td width="768">Sub-cent binary SAFE/DANGER address gate across 5 EVM chains ($0.005 USDC via x402 v2 on Base).</td>
+</tr>
+<tr>
+    <td width="200"><code>ingravity_tx_firewall</code></td>
+    <td width="768">Pre-flight EVM transaction firewall, calldata decoder, proxy inspector, and anti-drainer simulator ($0.10 USDC via x402 v2 on Base).</td>
+</tr>
+<tr>
+    <td width="200"><code>ingravity_token_rug_scanner</code></td>
+    <td width="768">Audits EVM ERC-20 tokens for honeypots, hidden mints, blacklists, and proxies via live 5-EVM RPC bytecode disassembly ($0.12 Full / $0.04 Essential USDC).</td>
+</tr>
+<tr>
+    <td width="200"><code>ingravity_defi_math_guard</code></td>
+    <td width="768">Computes deterministic BigInt AMM slippage, MEV anti-sandwich bounds, and perpetual liquidation prices ($0.10 Full / $0.04 Essential USDC).</td>
+</tr>
+<tr>
+    <td width="200"><code>ingravity_audit_solidity</code></td>
+    <td width="768">Deterministic 24-vector static security audit for Solidity smart contracts with 4-gate anti-noise filtering ($0.85 Full / $0.35 Essential USDC).</td>
+</tr>
+<tr>
+    <td width="200"><code>ingravity_protocol_dossier</code></td>
+    <td width="768">Audits 1-20 interdependent Solidity contracts for cross-contract read-only reentrancy and ERC-4626/oracle invariants ($12.00 Full / $3.50 Essential USDC).</td>
+</tr>
+<tr>
+    <td width="200"><code>ingravity_deep_exploit_bounty</code></td>
+    <td width="768">Institutional flash-loan exploit simulation, live 5-EVM TVL verification, and unsigned Safe-Harbor rescue bundle planner ($45.00 Full / $9.50 Essential USDC).</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Messari</strong></summary>
 <table width="100%">
 <tr>
