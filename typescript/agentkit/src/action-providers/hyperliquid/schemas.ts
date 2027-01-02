@@ -43,7 +43,7 @@ export const GetMidsSchema = z
     coins: coins(),
     limit: limit(50, 500),
   })
-  .strict();
+  .strip();
 
 /**
  * Input schema for the Hyperliquid get L2 book action.
@@ -58,7 +58,7 @@ export const GetL2BookSchema = z
       .optional()
       .describe("Aggregate prices to this many significant figures (2 to 5)"),
   })
-  .strict();
+  .strip();
 
 /**
  * Input schema for the Hyperliquid get candles action.
@@ -75,7 +75,7 @@ export const GetCandlesSchema = z
     lookbackHours: lookback(),
     limit: limit(24, 500),
   })
-  .strict();
+  .strip();
 
 /**
  * Input schema for the Hyperliquid get perp meta and asset contexts action.
@@ -85,7 +85,7 @@ export const GetPerpMetaAndAssetCtxsSchema = z
     coins: coins(),
     limit: limit(20, 300),
   })
-  .strict();
+  .strip();
 
 /**
  * Input schema for the Hyperliquid get funding history action.
@@ -96,12 +96,12 @@ export const GetFundingHistorySchema = z
     lookbackHours: lookback(),
     limit: limit(24, 500),
   })
-  .strict();
+  .strip();
 
 /**
  * Input schema for the Hyperliquid get clearinghouse state action.
  */
-export const GetClearinghouseStateSchema = z.object({ address }).strict();
+export const GetClearinghouseStateSchema = z.object({ address }).strip();
 
 /**
  * Input schema for the Hyperliquid get open orders action.
@@ -111,9 +111,9 @@ export const GetOpenOrdersSchema = z
     address,
     limit: limit(25, 200),
   })
-  .strict();
+  .strip();
 
 /**
  * Input schema for the Hyperliquid get spot balances action.
  */
-export const GetSpotBalancesSchema = z.object({ address }).strict();
+export const GetSpotBalancesSchema = z.object({ address }).strip();

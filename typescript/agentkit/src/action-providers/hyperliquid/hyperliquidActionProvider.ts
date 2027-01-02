@@ -3,6 +3,7 @@ import { RestClient, type RestClientOptions } from "@siebly/hyperliquid-api";
 import { ActionProvider } from "../actionProvider";
 import { CreateAction } from "../actionDecorator";
 import { Network } from "../../network";
+import { sanitizeOnchainMetadata } from "../../utils";
 import {
   GetCandlesSchema,
   GetClearinghouseStateSchema,
@@ -15,6 +16,126 @@ import {
 } from "./schemas";
 
 const HOUR_MS = 60 * 60 * 1000;
+const DEFAULT_TIMEOUT_MS = 10_000;
+const MAX_TIMEOUT_MS = 30_000;
+const MAX_ERROR_LENGTH = 200;
+
+type ActionResult = Record<string, unknown>;
+
+const asRecord = (value: unknown): ActionResult =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as ActionResult)
+    : {};
+
+const asArray = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
+const clean = (value: string, maxLength?: number): string =>
+  sanitizeOnchainMetadata(value, maxLength);
+
+const pickFields = (value: unknown, fields: readonly string[]): ActionResult => {
+  const source = asRecord(value);
+  const result: ActionResult = {};
+  for (const field of fields) {
+    if (!Object.prototype.hasOwnProperty.call(source, field)) continue;
+    const item = source[field];
+    if (typeof item === "string") {
+      result[field] = clean(item);
+    } else if (item === null || typeof item === "boolean") {
+      result[field] = item;
+    } else if (typeof item === "number" && Number.isFinite(item)) {
+      result[field] = item;
+    }
+  }
+  return result;
+};
+
+const MARGIN_FIELDS = ["accountValue", "totalNtlPos", "totalRawUsd", "totalMarginUsed"];
+const ORDER_FIELDS = [
+  "coin",
+  "side",
+  "limitPx",
+  "sz",
+  "oid",
+  "timestamp",
+  "triggerCondition",
+  "isTrigger",
+  "triggerPx",
+  "isPositionTpsl",
+  "reduceOnly",
+  "orderType",
+  "origSz",
+  "tif",
+];
+
+const pickClearinghouseState = (value: unknown): ActionResult => {
+  const source = asRecord(value);
+  const result = pickFields(source, ["crossMaintenanceMarginUsed", "withdrawable", "time"]);
+  for (const field of ["marginSummary", "crossMarginSummary"]) {
+    if (source[field] !== undefined) result[field] = pickFields(source[field], MARGIN_FIELDS);
+  }
+  if (source.assetPositions !== undefined) {
+    result.assetPositions = asArray(source.assetPositions).map(item => {
+      const entry = asRecord(item);
+      const position = asRecord(entry.position);
+      const filtered = pickFields(position, [
+        "coin",
+        "szi",
+        "entryPx",
+        "positionValue",
+        "unrealizedPnl",
+        "returnOnEquity",
+        "liquidationPx",
+        "marginUsed",
+        "maxLeverage",
+      ]);
+      if (position.leverage !== undefined) {
+        filtered.leverage = pickFields(position.leverage, ["type", "value", "rawUsd"]);
+      }
+      if (position.cumFunding !== undefined) {
+        filtered.cumFunding = pickFields(position.cumFunding, [
+          "allTime",
+          "sinceOpen",
+          "sinceChange",
+        ]);
+      }
+      return { ...pickFields(entry, ["type"]), position: filtered };
+    });
+  }
+  return result;
+};
+
+const pickOrder = (value: unknown, depth = 0): ActionResult => {
+  const result = pickFields(value, ORDER_FIELDS);
+  const children = asRecord(value).children;
+  if (Array.isArray(children) && depth < 1) {
+    result.children = children.map(child => pickOrder(child, depth + 1));
+  }
+  return result;
+};
+
+const pickSpotBalances = (value: unknown): ActionResult => {
+  const source = asRecord(value);
+  const result: ActionResult = {};
+  if (source.balances !== undefined) {
+    result.balances = asArray(source.balances).map(balance =>
+      pickFields(balance, ["coin", "token", "total", "hold", "entryNtl"]),
+    );
+  }
+  return result;
+};
+
+const validateBaseUrl = (value: string | undefined): void => {
+  if (value === undefined) return;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("Hyperliquid base URL must be a valid HTTPS URL");
+  }
+  if (url.protocol !== "https:" || !/^https:\/\//i.test(value) || url.username || url.password) {
+    throw new Error("Hyperliquid base URL must use HTTPS and must not contain credentials");
+  }
+};
 
 /**
  * Configuration for the Hyperliquid action provider.
@@ -26,9 +147,9 @@ export interface HyperliquidConfig {
   clientOptions?: RestClientOptions;
   /** Shortcut for clientOptions.testnet. Reads Hyperliquid testnet instead of mainnet. */
   testnet?: boolean;
+  /** Request and action timeout in milliseconds, from 1 to 30000. Defaults to 10000. */
+  timeoutMs?: number;
 }
-
-type ActionResult = Record<string, unknown>;
 
 const pickCoins = (coins?: string[] | null) =>
   coins && coins.length ? new Set(coins.map(c => c.toUpperCase())) : null;
@@ -41,6 +162,7 @@ const pickCoins = (coins?: string[] | null) =>
  */
 export class HyperliquidActionProvider extends ActionProvider {
   private readonly client: RestClient;
+  private readonly timeoutMs: number;
 
   /**
    * Constructs a new HyperliquidActionProvider.
@@ -49,12 +171,24 @@ export class HyperliquidActionProvider extends ActionProvider {
    */
   constructor(config: HyperliquidConfig = {}) {
     super("hyperliquid", []);
-    this.client =
-      config.client ??
-      new RestClient({
-        ...(config.clientOptions ?? {}),
-        ...(config.testnet !== undefined ? { testnet: config.testnet } : {}),
-      });
+    const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
+      throw new Error("Hyperliquid timeoutMs must be an integer between 1 and 30000");
+    }
+    this.timeoutMs = timeoutMs;
+    validateBaseUrl(config.clientOptions?.baseUrl);
+    if (config.client) {
+      validateBaseUrl(config.client.baseUrl);
+      this.client = config.client;
+    } else {
+      this.client = new RestClient(
+        {
+          ...(config.clientOptions ?? {}),
+          ...(config.testnet !== undefined ? { testnet: config.testnet } : {}),
+        },
+        { timeout: timeoutMs, maxRedirects: 0 },
+      );
+    }
   }
 
   /**
@@ -230,9 +364,11 @@ export class HyperliquidActionProvider extends ActionProvider {
         startTime: Date.now() - args.lookbackHours * HOUR_MS,
       });
       return {
-        coin: args.coin,
+        coin: clean(args.coin),
         returned: Math.min(args.limit, rows.length),
-        funding: rows.slice(-args.limit),
+        funding: rows
+          .slice(-args.limit)
+          .map(row => pickFields(row, ["coin", "fundingRate", "premium", "time"])),
       };
     });
   }
@@ -253,8 +389,10 @@ export class HyperliquidActionProvider extends ActionProvider {
   })
   async getClearinghouseState(args: z.infer<typeof GetClearinghouseStateSchema>): Promise<string> {
     return this.respond(async () => ({
-      address: args.address,
-      clearinghouseState: await this.client.getPerpAccountSummary({ user: args.address }),
+      address: clean(args.address),
+      clearinghouseState: pickClearinghouseState(
+        await this.client.getPerpAccountSummary({ user: args.address }),
+      ),
     }));
   }
 
@@ -277,10 +415,10 @@ export class HyperliquidActionProvider extends ActionProvider {
     return this.respond(async () => {
       const orders = await this.client.getFrontendOpenOrders({ user: args.address });
       return {
-        address: args.address,
+        address: clean(args.address),
         total: orders.length,
         returned: Math.min(args.limit, orders.length),
-        orders: orders.slice(0, args.limit),
+        orders: orders.slice(0, args.limit).map(order => pickOrder(order)),
       };
     });
   }
@@ -301,8 +439,8 @@ export class HyperliquidActionProvider extends ActionProvider {
   })
   async getSpotBalances(args: z.infer<typeof GetSpotBalancesSchema>): Promise<string> {
     return this.respond(async () => ({
-      address: args.address,
-      spotBalances: await this.client.getSpotBalances({ user: args.address }),
+      address: clean(args.address),
+      spotBalances: pickSpotBalances(await this.client.getSpotBalances({ user: args.address })),
     }));
   }
 
@@ -322,16 +460,30 @@ export class HyperliquidActionProvider extends ActionProvider {
    * @returns The result as stringified JSON.
    */
   private async respond(fn: () => Promise<ActionResult>): Promise<string> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const data = await fn();
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Request timed out after " + this.timeoutMs + " ms")),
+          this.timeoutMs,
+        );
+      });
+      const data = await Promise.race([Promise.resolve().then(fn), timeout]);
       return JSON.stringify({ success: true, ...data });
     } catch (error) {
-      const e = error as { status?: number; response?: { status?: number }; message?: string };
+      const e = error as { status?: number; response?: { status?: number }; message?: unknown };
       const rateLimited = e?.status === 429 || e?.response?.status === 429;
       const message = rateLimited
         ? "Hyperliquid rate limit reached (HTTP 429). Wait a minute and try again, or ask for fewer rows."
-        : (e?.message ?? String(error));
-      return JSON.stringify({ success: false, error: "Hyperliquid request failed: " + message });
+        : typeof e?.message === "string"
+          ? e.message
+          : String(error);
+      return JSON.stringify({
+        success: false,
+        error: "Hyperliquid request failed: " + clean(message, MAX_ERROR_LENGTH),
+      });
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
 }
