@@ -61,3 +61,28 @@ export const DEFAULT_DEADLINE_OFFSET_SECONDS = 300;
  * Timeout for a single SODAX API request.
  */
 export const SODAX_REQUEST_TIMEOUT_MS = 20_000;
+
+/**
+ * Largest SODAX API response body the provider reads. The biggest response it uses is the
+ * full token list (`GET /tokens`), about 145 KB in January 2027, so 1 MiB leaves roughly
+ * seven times that.
+ */
+export const SODAX_MAX_RESPONSE_BYTES = 1024 * 1024;
+
+/**
+ * Length limit for token names shown to the agent. Symbols, chain keys and statuses use the
+ * shared default of 50 characters; the longest name on the live token list has 75.
+ */
+export const SODAX_MAX_TOKEN_NAME_LENGTH = 100;
+
+/**
+ * Length limit for token addresses and transaction hashes shown to the agent. The longest
+ * address on the live token list (Sui) has 90 characters.
+ */
+export const SODAX_MAX_IDENTIFIER_LENGTH = 128;
+
+/**
+ * Length limit for failure reasons and error messages shown to the agent. The longest SODAX
+ * user message has about 135 characters.
+ */
+export const SODAX_MAX_MESSAGE_LENGTH = 300;

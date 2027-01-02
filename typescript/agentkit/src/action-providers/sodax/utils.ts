@@ -1,5 +1,12 @@
-import { decodeFunctionData, erc20Abi } from "viem";
-import { SODAX_NATIVE_TOKEN_ADDRESS, SODAX_REQUEST_TIMEOUT_MS } from "./constants";
+import { decodeFunctionData, erc20Abi, isAddress, isHex } from "viem";
+import { sanitizeOnchainMetadata } from "../../utils";
+import {
+  SODAX_MAX_IDENTIFIER_LENGTH,
+  SODAX_MAX_MESSAGE_LENGTH,
+  SODAX_MAX_RESPONSE_BYTES,
+  SODAX_NATIVE_TOKEN_ADDRESS,
+  SODAX_REQUEST_TIMEOUT_MS,
+} from "./constants";
 import { SodaxEvmTx, SodaxToken } from "./types";
 
 /**
@@ -13,7 +20,100 @@ export interface SodaxRequestOptions {
 }
 
 /**
+ * Checks that a SODAX Swaps API base URL uses HTTPS, so requests and the API key never travel
+ * in clear text, and removes trailing slashes.
+ *
+ * @param baseUrl - The configured base URL.
+ * @returns The base URL without trailing slashes.
+ */
+export function parseBaseUrl(baseUrl: string): string {
+  let protocol: string | undefined;
+  try {
+    protocol = new URL(baseUrl).protocol;
+  } catch {
+    // Not a URL at all: reported below.
+  }
+  if (protocol !== "https:") {
+    // The value is not echoed, because a URL can hold credentials.
+    throw new Error("SODAX baseUrl must be a valid URL that starts with https://");
+  }
+  return baseUrl.replace(/\/+$/, "");
+}
+
+/**
+ * Cleans an untrusted value from the SODAX API or the chain before it is shown to the agent.
+ *
+ * Use the result for display only: token lookups, comparisons and requests keep the raw value.
+ *
+ * @param value - The untrusted value. Values that are not strings are serialised first.
+ * @param maxLength - Maximum length of the result. Defaults to the shared 50 characters.
+ * @returns The cleaned text, or an empty string for a missing value.
+ */
+export function displayText(value: unknown, maxLength?: number): string {
+  if (value === undefined || value === null) {
+    return "";
+  }
+  const text = typeof value === "string" ? value : (JSON.stringify(value) ?? "");
+  // Line breaks are control characters, so turn them into spaces before they are stripped.
+  return sanitizeOnchainMetadata(text.replace(/\s+/g, " "), maxLength);
+}
+
+/**
+ * Formats a caught error for agent-facing output. Error messages can quote text from the
+ * SODAX API, the wallet or the chain, so they are cleaned like any other untrusted string.
+ *
+ * @param error - The caught error.
+ * @returns The cleaned error message.
+ */
+export function errorText(error: unknown): string {
+  return displayText(
+    error instanceof Error ? error.message : String(error),
+    SODAX_MAX_MESSAGE_LENGTH,
+  );
+}
+
+/**
+ * Reads a response body as text and stops as soon as it exceeds the size limit. The
+ * `content-length` header is only a first check, because it can be missing or wrong.
+ *
+ * @param response - The fetch response.
+ * @param route - API route, used in error messages.
+ * @returns The response body.
+ */
+async function readResponseText(response: Response, route: string): Promise<string> {
+  const tooLarge = () =>
+    new Error(`SODAX API ${route} returned more than ${SODAX_MAX_RESPONSE_BYTES} bytes`);
+
+  if (Number(response.headers.get("content-length")) > SODAX_MAX_RESPONSE_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
+    throw tooLarge();
+  }
+  if (!response.body) {
+    return "";
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let received = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      return text + decoder.decode();
+    }
+    received += value.byteLength;
+    if (received > SODAX_MAX_RESPONSE_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
+/**
  * Sends a request to the SODAX Swaps API and returns the parsed JSON body.
+ *
+ * Redirects are not followed and the response size is capped.
  *
  * @param options - Base URL and optional API key.
  * @param path - Path below the Swaps API base URL, e.g. `/quote`.
@@ -33,14 +133,25 @@ export async function sodaxRequest<T>(
     headers["x-api-key"] = options.apiKey;
   }
 
+  const route = path.split("?")[0];
   const response = await fetch(`${options.baseUrl}${path}`, {
     method: body === undefined ? "GET" : "POST",
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
+    // A redirect must never be followed: it would send the API key to another URL.
+    redirect: "manual",
     signal: AbortSignal.timeout(SODAX_REQUEST_TIMEOUT_MS),
   });
 
-  const text = await response.text();
+  // With redirect "manual", Node returns the 3xx response and browsers an opaque redirect.
+  if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(
+      `SODAX API ${route} answered with a redirect, which is not followed. Check that baseUrl points to the SODAX Swaps API`,
+    );
+  }
+
+  const text = await readResponseText(response, route);
   let json: unknown;
   try {
     json = text ? JSON.parse(text) : {};
@@ -51,16 +162,38 @@ export async function sodaxRequest<T>(
   if (!response.ok) {
     const message =
       json && typeof json === "object" && "message" in json
-        ? String((json as { message: unknown }).message)
-        : text.slice(0, 200);
-    throw new Error(`SODAX API ${path.split("?")[0]} returned ${response.status}: ${message}`);
+        ? (json as { message: unknown }).message
+        : text;
+    throw new Error(
+      `SODAX API ${route} returned ${response.status}: ${displayText(message, SODAX_MAX_MESSAGE_LENGTH)}`,
+    );
   }
 
   if (json === undefined) {
-    throw new Error(`SODAX API ${path.split("?")[0]} returned a non-JSON response`);
+    throw new Error(`SODAX API ${route} returned a non-JSON response`);
   }
 
   return json as T;
+}
+
+/**
+ * Keeps the well-formed entries of a token list returned by the SODAX API, so a malformed
+ * entry cannot break token lookups or amount conversion.
+ *
+ * @param value - The token list as returned by the API.
+ * @returns The tokens that have a symbol, an address and integer decimals.
+ */
+export function parseTokens(value: unknown): SodaxToken[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter(
+    (token): token is SodaxToken =>
+      typeof token?.symbol === "string" &&
+      typeof token.address === "string" &&
+      Number.isInteger(token.decimals) &&
+      token.decimals >= 0,
+  );
 }
 
 /**
@@ -94,7 +227,10 @@ export function findToken(tokens: SodaxToken[], query: string, chainKey: string)
   if (bySymbol.length > 1) {
     throw new Error(
       `Symbol ${trimmed} matches several tokens on ${chainKey}: ${bySymbol
-        .map(token => `${token.symbol} (${token.address})`)
+        .map(
+          token =>
+            `${displayText(token.symbol)} (${displayText(token.address, SODAX_MAX_IDENTIFIER_LENGTH)})`,
+        )
         .join(", ")}. Use the token address instead`,
     );
   }
@@ -139,6 +275,10 @@ export function assertTxFromWallet(tx: SodaxEvmTx, walletAddress: string, label:
   if (!tx?.to || !tx.data) {
     throw new Error(`SODAX API returned an incomplete ${label} transaction`);
   }
+  // Anything else could end up quoted in a wallet error and so in the agent's context.
+  if (!isAddress(tx.to, { strict: false }) || !isHex(tx.data)) {
+    throw new Error(`SODAX API returned a malformed ${label} transaction`);
+  }
   if (tx.value !== undefined && !/^\d+$/.test(String(tx.value))) {
     throw new Error(`SODAX API returned an invalid value for the ${label} transaction`);
   }
@@ -176,7 +316,9 @@ export function assertApprovalTx(
     throw new Error("SODAX approval transaction must not send native value");
   }
   if (tx.to.toLowerCase() !== tokenAddress.toLowerCase()) {
-    throw new Error(`SODAX approval transaction does not target the token ${tokenAddress}`);
+    throw new Error(
+      `SODAX approval transaction does not target the token ${displayText(tokenAddress, SODAX_MAX_IDENTIFIER_LENGTH)}`,
+    );
   }
   const decoded = decodeFunctionData({ abi: erc20Abi, data: tx.data as `0x${string}` });
   if (decoded.functionName !== "approve") {

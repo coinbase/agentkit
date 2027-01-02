@@ -10,6 +10,9 @@ import {
   SODAX_ANY_SOLVER,
   SODAX_EVM_CHAIN_KEYS,
   SODAX_EVM_CHAIN_KEY_SET,
+  SODAX_MAX_IDENTIFIER_LENGTH,
+  SODAX_MAX_MESSAGE_LENGTH,
+  SODAX_MAX_TOKEN_NAME_LENGTH,
   SODAX_SWAPS_API_URL,
 } from "./constants";
 import {
@@ -33,8 +36,12 @@ import {
   applySlippage,
   assertApprovalTx,
   assertTxFromWallet,
+  displayText,
+  errorText,
   findToken,
   isNativeToken,
+  parseBaseUrl,
+  parseTokens,
   sodaxRequest,
   SodaxRequestOptions,
   txValue,
@@ -46,13 +53,14 @@ import {
 export interface SodaxActionProviderConfig {
   /**
    * SODAX partner API key from https://portal.sodax.com, sent as the `x-api-key` header.
-   * Defaults to the SODAX_API_KEY environment variable. The public API currently accepts
-   * requests without a key.
+   * Defaults to the SODAX_API_KEY environment variable. The Swaps API needs a key on every
+   * route and answers 401 without one.
    */
   apiKey?: string;
 
   /**
    * Base URL of the SODAX Swaps API. Defaults to https://api.sodax.com/v1/swaps.
+   * It must use https://, otherwise the constructor throws.
    */
   baseUrl?: string;
 }
@@ -70,11 +78,12 @@ export class SodaxActionProvider extends ActionProvider<EvmWalletProvider> {
    * Constructor for the SodaxActionProvider.
    *
    * @param config - The configuration options for the SodaxActionProvider.
+   * @throws If `config.baseUrl` is not a valid https:// URL.
    */
   constructor(config: SodaxActionProviderConfig = {}) {
     super("sodax", []);
     this.#options = {
-      baseUrl: (config.baseUrl ?? SODAX_SWAPS_API_URL).replace(/\/+$/, ""),
+      baseUrl: parseBaseUrl(config.baseUrl ?? SODAX_SWAPS_API_URL),
       apiKey: config.apiKey ?? process.env.SODAX_API_KEY,
     };
   }
@@ -109,15 +118,15 @@ Never assume a token has the same address on two networks.
         const byChain = await sodaxRequest<SodaxTokensByChain>(this.#options, "/tokens");
         const summary = Object.fromEntries(
           Object.entries(byChain).map(([chainKey, tokens]) => [
-            chainKey,
-            tokens.map(token => ({
-              symbol: token.symbol,
-              address: token.address,
+            displayText(chainKey),
+            parseTokens(tokens).map(token => ({
+              symbol: displayText(token.symbol),
+              address: displayText(token.address, SODAX_MAX_IDENTIFIER_LENGTH),
               decimals: token.decimals,
             })),
           ]),
         );
-        return JSON.stringify({ chains: Object.keys(byChain), tokens: summary }, null, 2);
+        return JSON.stringify({ chains: Object.keys(summary), tokens: summary }, null, 2);
       }
 
       const chainKey = args.chainKey ?? (await this.getSourceChainKey(walletProvider));
@@ -126,9 +135,12 @@ Never assume a token has the same address on two networks.
         {
           chainKey,
           tokens: tokens.map(token => ({
-            symbol: token.symbol,
-            name: token.name,
-            address: token.address,
+            symbol: displayText(token.symbol),
+            name:
+              token.name === undefined || token.name === null
+                ? undefined
+                : displayText(token.name, SODAX_MAX_TOKEN_NAME_LENGTH),
+            address: displayText(token.address, SODAX_MAX_IDENTIFIER_LENGTH),
             decimals: token.decimals,
           })),
         },
@@ -136,7 +148,7 @@ Never assume a token has the same address on two networks.
         2,
       );
     } catch (error) {
-      return `Error fetching SODAX supported tokens: ${error instanceof Error ? error.message : error}`;
+      return `Error fetching SODAX supported tokens: ${errorText(error)}`;
     }
   }
 
@@ -188,16 +200,19 @@ Important notes:
         inputAmount,
       );
 
+      // Symbols and addresses come from the API: show cleaned copies, keep the raw values for requests.
+      const inputSymbol = displayText(inputToken.symbol);
+      const outputSymbol = displayText(outputToken.symbol);
       return [
-        `SODAX quote for ${args.amount} ${inputToken.symbol} on ${srcChainKey} -> ${outputToken.symbol} on ${dstChainKey}:`,
-        ` - Expected output: ${formatUnits(quotedAmount, outputToken.decimals)} ${outputToken.symbol}`,
-        ` - Input token: ${inputToken.address}`,
-        ` - Output token: ${outputToken.address}`,
+        `SODAX quote for ${args.amount} ${inputSymbol} on ${srcChainKey} -> ${outputSymbol} on ${dstChainKey}:`,
+        ` - Expected output: ${formatUnits(quotedAmount, outputToken.decimals)} ${outputSymbol}`,
+        ` - Input token: ${displayText(inputToken.address, SODAX_MAX_IDENTIFIER_LENGTH)}`,
+        ` - Output token: ${displayText(outputToken.address, SODAX_MAX_IDENTIFIER_LENGTH)}`,
         ` - Input amount (base units): ${inputAmount}`,
         ` - Quoted amount (base units): ${quotedAmount}`,
       ].join("\n");
     } catch (error) {
-      return `Error getting SODAX quote: ${error instanceof Error ? error.message : error}`;
+      return `Error getting SODAX quote: ${errorText(error)}`;
     }
   }
 
@@ -252,6 +267,9 @@ Important notes:
         args.inputToken,
         args.outputToken,
       );
+      // Symbols come from the API: show cleaned copies, keep the raw tokens for requests.
+      const inputSymbol = displayText(inputToken.symbol);
+      const outputSymbol = displayText(outputToken.symbol);
       const inputAmount = parseUnits(args.amount, inputToken.decimals);
       if (inputAmount <= 0n) {
         return "Error executing SODAX swap: amount must be greater than zero";
@@ -268,7 +286,7 @@ Important notes:
       const slippageBps = args.slippageBps ?? DEFAULT_SLIPPAGE_BPS;
       const minOutputAmount = applySlippage(quotedAmount, slippageBps);
       if (minOutputAmount <= 0n) {
-        return `Error executing SODAX swap: the quoted output for ${args.amount} ${inputToken.symbol} is too small`;
+        return `Error executing SODAX swap: the quoted output for ${args.amount} ${inputSymbol} is too small`;
       }
 
       const { deadline } = await sodaxRequest<{ deadline: string | number }>(
@@ -341,16 +359,16 @@ Important notes:
       });
 
       return [
-        `Submitted SODAX swap of ${args.amount} ${inputToken.symbol} on ${srcChainKey} for ${outputToken.symbol} on ${dstChainKey}.`,
+        `Submitted SODAX swap of ${args.amount} ${inputSymbol} on ${srcChainKey} for ${outputSymbol} on ${dstChainKey}.`,
         ` - Transaction hash: ${txHash}`,
-        ` - Expected output: ${formatUnits(quotedAmount, outputToken.decimals)} ${outputToken.symbol}`,
-        ` - Minimum output: ${formatUnits(minOutputAmount, outputToken.decimals)} ${outputToken.symbol}`,
+        ` - Expected output: ${formatUnits(quotedAmount, outputToken.decimals)} ${outputSymbol}`,
+        ` - Minimum output: ${formatUnits(minOutputAmount, outputToken.decimals)} ${outputSymbol}`,
         ` - Recipient: ${dstAddress}`,
         `A solver fills the intent on ${dstChainKey} asynchronously.`,
         `Use get_swap_status with txHash ${txHash} and sourceChainKey ${srcChainKey} to follow it.`,
       ].join("\n");
     } catch (error) {
-      return `Error executing SODAX swap: ${error instanceof Error ? error.message : error}`;
+      return `Error executing SODAX swap: ${errorText(error)}`;
     }
   }
 
@@ -386,15 +404,20 @@ solved means a solver filled it on the destination network; failed means it did 
         `/submit-tx/status?txHash=${encodeURIComponent(args.txHash)}&srcChainKey=${encodeURIComponent(srcChainKey)}`,
       );
       const data = response.data ?? {};
+      // The raw status drives the logic; only cleaned copies of API strings are shown.
       const status = data.status ?? "unknown";
-      const lines = [`SODAX swap ${args.txHash} on ${srcChainKey}: ${status}`];
+      const lines = [
+        `SODAX swap ${args.txHash} on ${srcChainKey}: ${displayText(status) || "unknown"}`,
+      ];
 
       if (status === "solved") {
         lines.push("The swap was filled on the destination network.");
       } else if (status === "failed") {
-        lines.push(
-          `The swap failed: ${data.userMessage ?? data.failureReason ?? "no reason given"}`,
-        );
+        const reason =
+          displayText(data.userMessage, SODAX_MAX_MESSAGE_LENGTH) ||
+          displayText(data.failureReason, SODAX_MAX_MESSAGE_LENGTH) ||
+          "no reason given";
+        lines.push(`The swap failed: ${reason}`);
         if (data.intentCancelled !== true) {
           lines.push("The intent may still be open; it can be cancelled to recover the funds.");
         }
@@ -402,14 +425,18 @@ solved means a solver filled it on the destination network; failed means it did 
         lines.push("The swap is still in progress. Check again in a few seconds.");
       }
       if (data.result?.dstIntentTxHash) {
-        lines.push(` - Hub intent transaction: ${data.result.dstIntentTxHash}`);
+        lines.push(
+          ` - Hub intent transaction: ${displayText(data.result.dstIntentTxHash, SODAX_MAX_IDENTIFIER_LENGTH)}`,
+        );
       }
       if (data.result?.fillTxHash) {
-        lines.push(` - Fill transaction: ${data.result.fillTxHash}`);
+        lines.push(
+          ` - Fill transaction: ${displayText(data.result.fillTxHash, SODAX_MAX_IDENTIFIER_LENGTH)}`,
+        );
       }
       return lines.join("\n");
     } catch (error) {
-      return `Error getting SODAX swap status: ${error instanceof Error ? error.message : error}`;
+      return `Error getting SODAX swap status: ${errorText(error)}`;
     }
   }
 
@@ -450,10 +477,7 @@ solved means a solver filled it on the destination network; failed means it did 
       this.#options,
       `/tokens/${encodeURIComponent(chainKey)}`,
     );
-    if (Array.isArray(tokens)) {
-      return tokens;
-    }
-    return tokens[chainKey] ?? [];
+    return parseTokens(Array.isArray(tokens) ? tokens : tokens?.[chainKey]);
   }
 
   /**

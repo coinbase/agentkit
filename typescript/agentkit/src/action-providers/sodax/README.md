@@ -45,13 +45,15 @@ Swaps can start on these EVM networks: Ethereum, Base, Arbitrum, Optimism, Polyg
 import { sodaxActionProvider } from "@coinbase/agentkit";
 
 const provider = sodaxActionProvider({
-  apiKey: process.env.SODAX_API_KEY, // optional
+  apiKey: process.env.SODAX_API_KEY,
 });
 ```
 
-- `apiKey` (optional): a SODAX partner API key from the [partner portal](https://portal.sodax.com), sent as the `x-api-key` header. Defaults to the `SODAX_API_KEY` environment variable. The public API accepts requests without a key today; SODAX plans to require one on write routes, so set it for production agents.
-- `baseUrl` (optional): override the Swaps API base URL (defaults to `https://api.sodax.com/v1/swaps`).
+- `apiKey`: a SODAX partner API key from the [partner portal](https://portal.sodax.com), sent as the `x-api-key` header. Defaults to the `SODAX_API_KEY` environment variable. The Swaps API needs a key on every route and answers `401 Missing x-api-key` without one.
+- `baseUrl` (optional): override the Swaps API base URL (defaults to `https://api.sodax.com/v1/swaps`). It must use `https://`; the provider throws on any other URL.
 
 ## Notes
 
+- The provider does not follow redirects, so the API key is only ever sent to the configured base URL, and it stops reading a response after 1 MiB.
+- Text that comes from the API, such as token symbols and names, swap status messages and error messages, is stripped of control and invisible characters and shortened before it is returned to the agent. Token lookups and requests keep using the original values.
 - See the [SODAX docs](https://docs.sodax.com) for the API reference and supported assets.
