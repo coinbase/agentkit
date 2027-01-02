@@ -177,6 +177,28 @@ const agent = createAgent({
 </tr>
 </table>
 </details>
+
+<details>
+<summary><strong>AgentGuard</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>validate_transaction</code></td>
+    <td width="768">Evaluates an EVM transaction against fail-closed security rules, blocklists, calldata checks, and spend limits before signing.</td>
+</tr>
+<tr>
+    <td width="200"><code>verify_x402_challenge</code></td>
+    <td width="768">Validates an HTTP 402 payment challenge against Base USDC token, HTTPS resource URI, merchant blocklist, anti-replay nonce, deadline, and micropayment cap.</td>
+</tr>
+<tr>
+    <td width="200"><code>scan_prompt_safety</code></td>
+    <td width="768">Scans user prompts or reasoning traces for prompt injection, jailbreak, and wallet-drain patterns.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_guard_policy</code></td>
+    <td width="768">Retrieves active spending ceilings, strict-mode settings, and blocklist counts.</td>
+</tr>
+</table>
+</details>
 <details>
 <summary><strong>Base Account</strong></summary>
 <table width="100%">
