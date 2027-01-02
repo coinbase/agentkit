@@ -619,3 +619,142 @@ def test_reports_settlement_from_payment_response_header(
         assert result["details"]["paymentProof"] == proof
     if message is not None:
         assert result["message"] == message
+
+
+def test_real_client_enforces_spend_policy_session_cap_and_settlement(signing_wallet, monkeypatch):
+    """Real x402ClientSync enforces native spend_policy caps and settled vs unsettled error budget."""
+    from coinbase_agentkit.action_providers.x402 import MemoryX402SpendLedger, X402SpendPolicy
+
+    ledger = MemoryX402SpendLedger()
+    provider = x402_action_provider(
+        X402Config(
+            registered_services=["https://www.x402.org"],
+            max_payment_usdc=1.0,
+            spend_policy=X402SpendPolicy(
+                allowed_pay_to=[MOCK_PAYMENT_REQUIREMENTS["payTo"]],
+                max_session_atomic=20_000,
+            ),
+            spend_ledger=ledger,
+        )
+    )
+
+    outcome = {"status": 200, "proof": {"success": True}}
+
+    class FakeResponse:
+        def __init__(self):
+            self.status_code = outcome["status"]
+            self.headers = {"content-type": "application/json"}
+            if outcome["proof"] is not None:
+                self.headers["payment-response"] = base64.b64encode(
+                    json.dumps(outcome["proof"]).encode()
+                ).decode()
+
+        def json(self):
+            return {"ok": 200 <= self.status_code < 300}
+
+    def fake_x402_requests(client):
+        class FakeSession:
+            def request(self, **kwargs):
+                client.create_payment_payload(_payment_required("10000"))
+                return FakeResponse()
+
+        return FakeSession()
+
+    x402_mod = sys.modules["coinbase_agentkit.action_providers.x402.x402_action_provider"]
+    monkeypatch.setattr(x402_mod, "x402_requests", fake_x402_requests)
+
+    # 1. 200 OK commits 10_000 atomic
+    res1 = json.loads(
+        provider.retry_with_x402(
+            signing_wallet,
+            {
+                "url": "https://www.x402.org/protected",
+                "method": "GET",
+                "selected_payment_option": _selected_payment_option("10000"),
+            },
+        )
+    )
+    assert res1["status"] == "success"
+    assert ledger.snapshot()["committedSessionAtomic"] == 10_000
+
+    # 2. 402 with payment_proof.success=False does not consume session budget
+    outcome["status"] = 402
+    outcome["proof"] = {"success": False}
+    res2 = json.loads(
+        provider.retry_with_x402(
+            signing_wallet,
+            {
+                "url": "https://www.x402.org/protected",
+                "method": "GET",
+                "selected_payment_option": _selected_payment_option("10000"),
+            },
+        )
+    )
+    assert res2["status"] == "error"
+    assert ledger.snapshot()["committedSessionAtomic"] == 10_000
+    assert ledger.snapshot()["reservedSessionAtomic"] == 0
+
+    # 3. 500 with payment_proof.success=True retains outlay (now 20_000)
+    outcome["status"] = 500
+    outcome["proof"] = {"success": True}
+    res3 = json.loads(
+        provider.retry_with_x402(
+            signing_wallet,
+            {
+                "url": "https://www.x402.org/protected",
+                "method": "GET",
+                "selected_payment_option": _selected_payment_option("10000"),
+            },
+        )
+    )
+    assert res3["status"] == "error"
+    assert ledger.snapshot()["committedSessionAtomic"] == 20_000
+
+    # 4. Next 10_000 call exceeds max_session_atomic=20_000 and aborts before signing
+    outcome["status"] = 200
+    outcome["proof"] = {"success": True}
+    res4 = json.loads(
+        provider.retry_with_x402(
+            signing_wallet,
+            {
+                "url": "https://www.x402.org/protected",
+                "method": "GET",
+                "selected_payment_option": _selected_payment_option("10000"),
+            },
+        )
+    )
+    assert res4["error"] is True
+    assert res4["message"] == "Payment blocked by policy"
+    assert "session_cap_exceeded" in res4["details"]
+
+
+def test_real_client_blocks_unauthorized_pay_to_before_signing(signing_wallet, monkeypatch):
+    """Real x402ClientSync aborts before signing when live 402 payTo is not in allowed_pay_to."""
+    provider = x402_action_provider(
+        X402Config(
+            registered_services=["https://www.x402.org"],
+            max_payment_usdc=1.0,
+            spend_policy={"allowedPayTo": ["0x1111111111111111111111111111111111111111"]},
+        )
+    )
+
+    def fake_x402_requests(client):
+        class FakeSession:
+            def request(self, **kwargs):
+                client.create_payment_payload(_payment_required("10000"))
+                raise AssertionError("Should have aborted before returning response")
+
+        return FakeSession()
+
+    x402_mod = sys.modules["coinbase_agentkit.action_providers.x402.x402_action_provider"]
+    monkeypatch.setattr(x402_mod, "x402_requests", fake_x402_requests)
+
+    res = json.loads(
+        provider.make_http_request_with_x402(
+            signing_wallet,
+            {"url": "https://www.x402.org/protected", "method": "GET"},
+        )
+    )
+    assert res["error"] is True
+    assert res["message"] == "Payment blocked by policy"
+    assert "untrusted_pay_to" in res["details"]

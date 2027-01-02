@@ -1,5 +1,8 @@
 import { z } from "zod";
 import { DEFAULT_FACILITATOR } from "./constants";
+import type { X402SpendLedger, X402SpendPolicy } from "./spendPolicy";
+
+export type { X402SpendLedger, X402SpendPolicy };
 
 /**
  * Schema for listing registered services/facilitators (no parameters required).
@@ -32,6 +35,19 @@ export interface X402Config {
    * Default: 1.0 (or X402_MAX_PAYMENT_USDC env var)
    */
   maxPaymentUsdc?: number;
+
+  /**
+   * Optional deterministic pre-sign spend policy evaluated against the live 402
+   * challenge before any wallet signature is created (payTo allowlists/pinning, rolling
+   * per-origin and session atomic caps, allowed schemes/networks/assets, and circuit breaker).
+   */
+  spendPolicy?: X402SpendPolicy;
+
+  /**
+   * Optional reservation-safe spend and circuit-breaker ledger shared across calls.
+   * Automatically initialized in memory when `spendPolicy` is configured.
+   */
+  spendLedger?: X402SpendLedger;
 }
 
 /**
