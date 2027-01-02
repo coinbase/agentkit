@@ -80,6 +80,32 @@ describe("OpenSea Action Provider", () => {
       );
     });
 
+    it("should link to opensea.io for mainnet listings", async () => {
+      (OpenSeaSDK as jest.Mock).mockImplementation(() => ({
+        createListing: jest.fn(),
+        api: {
+          apiBaseUrl: "https://api.opensea.io",
+        },
+        chain: "base",
+      }));
+      actionProvider = openseaActionProvider({
+        apiKey: MOCK_API_KEY,
+        privateKey: MOCK_PRIVATE_KEY,
+        networkId: "base-mainnet",
+      });
+
+      const response = await actionProvider.listNft({
+        contractAddress: MOCK_CONTRACT,
+        tokenId: MOCK_TOKEN_ID,
+        price: MOCK_PRICE,
+        expirationDays: MOCK_EXPIRATION_DAYS,
+      });
+
+      expect(response).toContain(
+        `Listing on OpenSea: https://opensea.io/assets/base/${MOCK_CONTRACT}/${MOCK_TOKEN_ID}.`,
+      );
+    });
+
     it("should handle listing errors", async () => {
       const error = new Error("Listing failed");
       const mockCreateListing = jest.fn().mockRejectedValue(error);

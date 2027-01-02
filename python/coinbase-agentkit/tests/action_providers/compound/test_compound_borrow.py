@@ -10,7 +10,7 @@ def test_borrow_action_success(compound_wallet, compound_provider):
     with (
         patch(
             "coinbase_agentkit.action_providers.compound.compound_action_provider.get_base_token_address",
-            return_value="0xBaseToken",
+            return_value="0xToken",
         ),
         patch(
             "coinbase_agentkit.action_providers.compound.compound_action_provider.format_amount_with_decimals"
@@ -43,7 +43,7 @@ def test_borrow_action_success(compound_wallet, compound_provider):
         assert "Health ratio changed from Infinity to 2.00" in result
 
         fake_contract.encode_abi.assert_called_once_with(
-            "withdraw", args=["0xBaseToken", atomic_amount]
+            "withdraw", args=["0xToken", atomic_amount]
         )
         compound_wallet.send_transaction.assert_called_once_with(
             {"to": "0xComet", "data": "encoded_borrow_data"}

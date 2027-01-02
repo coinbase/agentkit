@@ -60,7 +60,7 @@ export class OpenseaActionProvider extends ActionProvider<EvmWalletProvider> {
       apiKey: this.apiKey,
     });
     this.openseaSDK = openseaSDK;
-    this.openseaBaseUrl = this.openseaSDK.api.apiBaseUrl.replace("-api", "").replace("api", "");
+    this.openseaBaseUrl = this.openseaSDK.api.apiBaseUrl.replace("-api", "").replace("api.", "");
   }
 
   /**
