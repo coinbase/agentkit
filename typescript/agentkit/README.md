@@ -555,6 +555,31 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Spec72</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>pay_guard</code></td>
+    <td width="768">Advisory pre-payment policy and x402 endpoint check: reads the live payment terms and checks amount, payTo, and policy, returning an allow / block / needs-confirmation decision. Pay-per-call via x402.</td>
+</tr>
+<tr>
+    <td width="200"><code>tx_check</code></td>
+    <td width="768">Advisory pre-sign check of an EVM transaction, EIP-712 typed data, ERC-4337 UserOperation, or EIP-7702 authorization (unlimited approvals, drainer patterns, simulation). Pay-per-call via x402.</td>
+</tr>
+<tr>
+    <td width="200"><code>address_risk</code></td>
+    <td width="768">Advisory screening of an EVM address for sanctions-list, drainer, and phishing risk signals. Pay-per-call via x402.</td>
+</tr>
+<tr>
+    <td width="200"><code>token_risk</code></td>
+    <td width="768">Advisory pre-swap ERC-20 simulation that checks honeypot behavior and transfer taxes (pay-per-call via x402).</td>
+</tr>
+<tr>
+    <td width="200"><code>prompt_firewall</code></td>
+    <td width="768">Advisory deterministic scan of untrusted text, URLs, or tool definitions for prompt injection and tool poisoning (pay-per-call via x402).</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Superfluid</strong></summary>
 <table width="100%">
 <tr>
