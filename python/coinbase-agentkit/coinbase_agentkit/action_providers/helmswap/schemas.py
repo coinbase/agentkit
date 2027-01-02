@@ -1,6 +1,7 @@
 """Schemas for the HelmSwap action provider."""
 
 import re
+from decimal import Decimal
 
 from pydantic import BaseModel, Field, field_validator
 from pydantic_core import PydanticCustomError
@@ -41,7 +42,7 @@ class _SwapBase(BaseModel):
     @classmethod
     def validate_amount(cls, v: str) -> str:
         """Validate that the amount is a positive decimal number."""
-        if not re.match(r"^[0-9]*\.?[0-9]+$", v) or float(v) <= 0:
+        if not re.match(r"^[0-9]*\.?[0-9]+$", v) or Decimal(v) <= 0:
             raise PydanticCustomError("decimal_format", "Amount must be a positive decimal number")
         return v
 

@@ -5,6 +5,9 @@ HelmSwap returns unsigned transactions; the agent's own wallet provider signs an
 sends them. HelmSwap never holds keys and never broadcasts.
 """
 
+import json
+import math
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 
@@ -17,6 +20,16 @@ from ..action_decorator import create_action
 from ..action_provider import ActionProvider
 from ..erc20.constants import ERC20_ABI
 from .schemas import ExecuteSwapSchema, GetSwapQuoteSchema
+from .validation import (
+    MAX_RESPONSE_BYTES,
+    parse_amount,
+    safe_fee,
+    safe_price_impact,
+    safe_text,
+    safe_warnings,
+    validate_base_url,
+    validate_built_swap,
+)
 
 HELMSWAP_API_URL = "https://helmswap.com"
 # EVM chain ids where HelmSwap can build swap transactions.
@@ -37,7 +50,14 @@ class HelmswapActionProvider(ActionProvider[EvmWalletProvider]):
 
         """
         super().__init__("helmswap", [])
-        self._base_url = (base_url or HELMSWAP_API_URL).rstrip("/")
+        self._base_url = validate_base_url(base_url or HELMSWAP_API_URL)
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, int | float)
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise ValueError("HelmSwap timeout must be a positive number of seconds")
         self._timeout = timeout
 
     @create_action(
@@ -78,21 +98,25 @@ class HelmswapActionProvider(ActionProvider[EvmWalletProvider]):
             amount_in = self._to_base_units(validated.sell_amount, sell_decimals)
 
             quote = self._fetch_quote(chain_id, validated, amount_in)
-            inner = quote["quote"]
-            impact = quote.get("priceImpact") or {}
+            inner = quote.get("quote")
+            impact = quote.get("priceImpact")
+            if impact is None:
+                impact = {}
+            if not isinstance(inner, dict) or not isinstance(impact, dict):
+                raise ValueError("HelmSwap returned an invalid quote")
             return (
                 "HelmSwap quote: sell "
                 f"{validated.sell_amount} {validated.sell_token} for about "
                 f"{self._from_base_units(inner['netOutAmount'], buy_decimals)} {validated.buy_token} "
                 f"(minimum {self._from_base_units(inner['minOutNet'], buy_decimals)} after slippage). "
-                f"Disclosed fee: {inner.get('fee')}. "
-                f"Price impact: {impact.get('priceImpactPct')}%. "
-                f"Buildable: {impact.get('buildable', True)}. "
-                f"Warnings: {quote.get('warnings') or []}. "
+                f"Disclosed fee: {safe_fee(inner.get('fee'))}. "
+                f"Price impact: {safe_price_impact(impact)}%. "
+                f"Buildable: {impact.get('buildable', True) is True}. "
+                f"Warnings: {safe_warnings(quote.get('warnings'))}. "
                 "Nothing was executed."
             )
         except Exception as e:
-            return f"Error fetching HelmSwap quote: {e!s}"
+            return f"Error fetching HelmSwap quote: {safe_text(str(e), 500)}"
 
     @create_action(
         name="execute_swap_on_helmswap",
@@ -141,7 +165,7 @@ class HelmswapActionProvider(ActionProvider[EvmWalletProvider]):
             if impact.get("buildable") is False:
                 return (
                     "Error: HelmSwap will not build this swap because the price impact is too high "
-                    f"({impact.get('priceImpactPct')}%). Try a smaller amount."
+                    f"({safe_price_impact(impact)}%). Try a smaller amount."
                 )
 
             built = self._request(
@@ -160,22 +184,33 @@ class HelmswapActionProvider(ActionProvider[EvmWalletProvider]):
                 },
             )
 
-            for approval in built.get("approvals") or []:
-                approval_hash = wallet_provider.send_transaction(self._tx_params(approval))
-                wallet_provider.wait_for_transaction_receipt(approval_hash)
-                approval_hashes.append(approval_hash)
+            approvals, swap = validate_built_swap(built, chain_id, validated.sell_token, amount_in)
+            inner = quote["quote"]
+            expected = self._from_base_units(inner["netOutAmount"], buy_decimals)
+            minimum = self._from_base_units(inner["minOutNet"], buy_decimals)
 
-            tx_hash = wallet_provider.send_transaction(self._tx_params(built["tx"]))
+            for approval in approvals:
+                approval_hash = wallet_provider.send_transaction(self._tx_params(approval))
+                approval_hashes.append(approval_hash)
+                approval_receipt = wallet_provider.wait_for_transaction_receipt(approval_hash)
+                status = (
+                    approval_receipt.get("status")
+                    if isinstance(approval_receipt, Mapping)
+                    else None
+                )
+                if isinstance(status, bool) or status != 1:
+                    raise RuntimeError("HelmSwap approval transaction failed; swap was not sent")
+
+            tx_hash = wallet_provider.send_transaction(self._tx_params(swap))
             receipt = wallet_provider.wait_for_transaction_receipt(tx_hash)
             if receipt.get("status") != 1:
                 return f"Error: HelmSwap swap transaction failed. Transaction hash: {tx_hash}"
 
-            inner = quote["quote"]
             return (
                 f"Swapped {validated.sell_amount} {validated.sell_token} for {validated.buy_token} via HelmSwap. "
-                f"Expected about {self._from_base_units(inner['netOutAmount'], buy_decimals)} "
-                f"(minimum {self._from_base_units(inner['minOutNet'], buy_decimals)}). "
-                f"Disclosed fee: {built.get('fee') or inner.get('fee')}. "
+                f"Expected about {expected} "
+                f"(minimum {minimum}). "
+                f"Disclosed fee: {safe_fee(built.get('fee') or inner.get('fee'))}. "
                 f"Approval transactions: {approval_hashes}. Swap transaction hash: {tx_hash}."
             )
         except Exception as e:
@@ -184,7 +219,7 @@ class HelmswapActionProvider(ActionProvider[EvmWalletProvider]):
                 if approval_hashes
                 else ""
             )
-            return f"Error executing HelmSwap swap: {e!s}.{suffix}"
+            return f"Error executing HelmSwap swap: {safe_text(str(e), 500)}.{suffix}"
 
     def supports_network(self, network: Network) -> bool:
         """Check if HelmSwap can build swaps on the given network.
@@ -231,7 +266,7 @@ class HelmswapActionProvider(ActionProvider[EvmWalletProvider]):
 
     @staticmethod
     def _from_base_units(raw: str, decimals: int) -> str:
-        return format(Decimal(int(raw)) / (10**decimals), "f")
+        return format(Decimal(parse_amount(raw)) / (10**decimals), "f")
 
     @staticmethod
     def _tx_params(tx: dict[str, Any]) -> dict[str, Any]:
@@ -243,7 +278,7 @@ class HelmswapActionProvider(ActionProvider[EvmWalletProvider]):
     def _fetch_quote(
         self, chain_id: str, args: GetSwapQuoteSchema, amount_in: str
     ) -> dict[str, Any]:
-        return self._request(
+        quote = self._request(
             "GET",
             "/api/v1/quote",
             params={
@@ -257,24 +292,72 @@ class HelmswapActionProvider(ActionProvider[EvmWalletProvider]):
             },
         )
 
+        if not isinstance(quote.get("quote"), dict):
+            raise ValueError("HelmSwap returned an invalid quote")
+        if quote.get("priceImpact") is not None and not isinstance(quote["priceImpact"], dict):
+            raise ValueError("HelmSwap returned an invalid price impact")
+        return quote
+
     def _request(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+        kwargs.pop("allow_redirects", None)
+        kwargs.pop("timeout", None)
+        kwargs.pop("stream", None)
         response = requests.request(
             method,
             f"{self._base_url}{path}",
             headers={"Accept": "application/json"},
             timeout=self._timeout,
+            allow_redirects=False,
+            stream=True,
             **kwargs,
         )
         try:
-            payload = response.json()
-        except ValueError as err:
-            raise RuntimeError(
-                f"HelmSwap returned a non-JSON response ({response.status_code})"
-            ) from err
-        if not response.ok or not isinstance(payload, dict) or payload.get("ok") is False:
-            message = payload.get("error") if isinstance(payload, dict) else None
-            raise RuntimeError(message or f"HelmSwap request failed ({response.status_code})")
-        return payload
+            if 300 <= response.status_code < 400:
+                raise RuntimeError(
+                    f"HelmSwap returned an unexpected redirect ({response.status_code})"
+                )
+            declared = response.headers.get("Content-Length", "")
+            too_large = RuntimeError("HelmSwap response exceeded the maximum allowed size")
+            if (
+                declared.isascii()
+                and declared.isdigit()
+                and (len(declared) > 10 or int(declared) > MAX_RESPONSE_BYTES)
+            ):
+                raise too_large
+
+            chunks: list[bytes] = []
+            size = 0
+            for chunk in response.iter_content(chunk_size=8192):
+                size += len(chunk)
+                if size > MAX_RESPONSE_BYTES:
+                    raise too_large
+                chunks.append(chunk)
+            body = b"".join(chunks)
+
+            payload: Any = None
+            valid_json = True
+            try:
+                payload = json.loads(body)
+            except (ValueError, RecursionError):
+                valid_json = False
+
+            if not response.ok:
+                message = safe_text(payload.get("error")) if isinstance(payload, dict) else ""
+                if message:
+                    raise RuntimeError(f"{response.status_code}: {message}")
+                raise RuntimeError(f"HelmSwap request failed ({response.status_code})")
+            if not valid_json:
+                raise RuntimeError(
+                    f"HelmSwap returned a non-JSON response ({response.status_code})"
+                )
+            if not isinstance(payload, dict):
+                raise RuntimeError("HelmSwap returned an invalid JSON response")
+            if payload.get("ok") is False:
+                message = safe_text(payload.get("error"))
+                raise RuntimeError(message or f"HelmSwap request failed ({response.status_code})")
+            return payload
+        finally:
+            response.close()
 
 
 def helmswap_action_provider(

@@ -1,5 +1,6 @@
 """Tests for the HelmSwap action provider."""
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -34,14 +35,19 @@ BUILT_SWAP = {
     },
     "fee": {"feeBps": 25},
 }
-APPROVAL = {"to": USDC, "data": "0x095ea7b3", "value": "0"}
+ROUTER = "0xB8da0dc565232632281738Bc0237409673D91487"
+APPROVAL_DATA = "0x095ea7b3" + ROUTER[2:].lower().rjust(64, "0") + f"{1_000_000:064x}"
+APPROVAL = {"to": USDC, "data": APPROVAL_DATA, "value": "0"}
+ERC20_BUILT = {**BUILT_SWAP, "tx": {**BUILT_SWAP["tx"], "value": "0"}}
 
 
 def _response(body, ok=True, status=200):
     resp = MagicMock()
     resp.ok = ok
     resp.status_code = status
-    resp.json.return_value = body
+    resp.headers = {}
+    raw = body.encode() if isinstance(body, str) else json.dumps(body).encode()
+    resp.iter_content.return_value = iter([raw])
     return resp
 
 
@@ -146,13 +152,13 @@ def test_execute_swap_sends_native_swap_with_value(provider, wallet):
 def test_execute_swap_sends_approval_before_swap(provider, wallet):
     """Test execute swap sends approval before swap."""
     wallet.read_contract.side_effect = [6, 18]
-    built = {**BUILT_SWAP, "approvals": [APPROVAL]}
+    built = {**ERC20_BUILT, "approvals": [APPROVAL]}
     with patch("requests.request", side_effect=[_response(QUOTE), _response(built)]):
         out = provider.execute_swap(
             wallet, {"sell_token": USDC, "buy_token": NATIVE, "sell_amount": "1"}
         )
     sent = [c.args[0]["data"] for c in wallet.send_transaction.call_args_list]
-    assert sent == ["0x095ea7b3", "0x80b5820f"]
+    assert sent == [APPROVAL_DATA, "0x80b5820f"]
     assert "0xapprove" in out and "0xswap" in out
 
 
@@ -183,7 +189,7 @@ def test_execute_swap_reports_reverted_receipt(provider, wallet):
 def test_execute_swap_reports_approvals_already_sent_on_error(provider, wallet):
     """Test execute swap reports approvals already sent on error."""
     wallet.read_contract.side_effect = [6, 18]
-    built = {**BUILT_SWAP, "approvals": [APPROVAL]}
+    built = {**ERC20_BUILT, "approvals": [APPROVAL]}
     wallet.send_transaction.side_effect = ["0xapprove", RuntimeError("rpc down")]
     with patch("requests.request", side_effect=[_response(QUOTE), _response(built)]):
         out = provider.execute_swap(
