@@ -13,7 +13,7 @@ const term = z
 /**
  * Input schema for actions that take no arguments.
  */
-export const EmptySchema = z.object({}).describe("No input");
+export const EmptySchema = z.object({}).strip().describe("No input");
 
 /**
  * Input schema for listing collateral markets.
@@ -25,12 +25,13 @@ export const ListMarketsSchema = z
       .optional()
       .describe("Only return tokens with USDC available to borrow right now"),
   })
+  .strip()
   .describe("Instructions for listing Based Loans markets");
 
 /**
  * Input schema for actions that take a single token.
  */
-export const TokenSchema = z.object({ token }).describe("Instructions for a token lookup");
+export const TokenSchema = z.object({ token }).strip().describe("Instructions for a token lookup");
 
 /**
  * Input schema for quoting and opening a loan.
@@ -48,6 +49,7 @@ export const QuoteSchema = z
       ),
     term,
   })
+  .strip()
   .describe("Instructions for quoting or opening a loan");
 
 /**
@@ -60,14 +62,17 @@ export const BuybackSchema = z
       .optional()
       .describe("USDC to pay. Omit to pay everything left and get all collateral back"),
   })
+  .strip()
   .describe("Instructions for buying back collateral");
 
 const limits = z
   .array(
-    z.object({
-      token,
-      limitUsdc: amount.describe("Max USDC to lend against this token; 0 removes the limit"),
-    }),
+    z
+      .object({
+        token,
+        limitUsdc: amount.describe("Max USDC to lend against this token; 0 removes the limit"),
+      })
+      .strip(),
   )
   .min(1)
   .max(50);
@@ -82,6 +87,7 @@ export const LendSchema = z
       .optional()
       .describe("Per-token lending limits. A first deposit needs at least one to start lending"),
   })
+  .strip()
   .describe("Instructions for depositing USDC to lend");
 
 /**
@@ -89,6 +95,7 @@ export const LendSchema = z
  */
 export const LimitsSchema = z
   .object({ limits: limits.describe("Tokens and the max USDC to lend against each") })
+  .strip()
   .describe("Instructions for setting lending limits");
 
 /**
@@ -104,24 +111,36 @@ export const WithdrawSchema = z
       .optional()
       .describe("Receive mUSDC vault shares instead of USDC, skipping the 0.25% withdrawal fee"),
   })
+  .strip()
   .describe("Instructions for withdrawing USDC");
 
+const loanIds = z
+  .array(loanId)
+  .min(1)
+  .max(50)
+  .describe("IDs of loans this wallet funded, from get_my_lending");
+
 /**
- * Input schema for claiming proceeds or collateral from funded loans.
+ * Input schema for claiming repaid USDC from funded loans.
  */
-export const LoanIdsSchema = z
+export const ClaimProceedsSchema = z
   .object({
-    loanIds: z
-      .array(loanId)
-      .min(1)
-      .max(50)
-      .describe("IDs of loans this wallet funded, from get_my_lending"),
+    loanIds,
     mode: z
       .enum(["withdraw", "redeploy"])
       .optional()
-      .describe("For proceeds: send USDC to the wallet (default) or put it back into lending"),
+      .describe("Send USDC to the wallet (default) or put it back into lending"),
   })
-  .describe("Instructions for claiming from funded loans");
+  .strip()
+  .describe("Instructions for claiming repaid USDC from funded loans");
+
+/**
+ * Input schema for claiming collateral from funded loans.
+ */
+export const ClaimCollateralSchema = z
+  .object({ loanIds })
+  .strip()
+  .describe("Instructions for claiming collateral from funded loans");
 
 /**
  * Input schema for checking whether a token can be listed.
@@ -133,4 +152,5 @@ export const RequestTokenSchema = z
       .regex(/^0x[0-9a-fA-F]{40}$/, "Must be a token contract address")
       .describe("Token contract address on Base"),
   })
+  .strip()
   .describe("Instructions for a token listing check");

@@ -15,27 +15,31 @@ import { EvmWalletProvider } from "../../wallet-providers";
 import { Network } from "../../network";
 import {
   BuybackSchema,
+  ClaimCollateralSchema,
+  ClaimProceedsSchema,
   EmptySchema,
   LendSchema,
   LimitsSchema,
   ListMarketsSchema,
-  LoanIdsSchema,
   QuoteSchema,
   RequestTokenSchema,
   TokenSchema,
   WithdrawSchema,
 } from "./schemas";
+import {
+  formatLenderPosition,
+  formatListing,
+  formatLoans,
+  formatMarkets,
+  formatProtocolParams,
+  formatQuote,
+  formatRiskReport,
+  sanitizeText,
+} from "./utils";
 
 export const SUPPORTED_NETWORKS = ["base-mainnet"];
 
-/**
- * Serializes SDK results, converting bigints to strings.
- *
- * @param value - The value to serialize
- * @returns Pretty-printed JSON
- */
-const toJson = (value: unknown): string =>
-  JSON.stringify(value, (_key, v) => (typeof v === "bigint" ? v.toString() : v), 2);
+const MAX_WARNINGS = 10;
 
 /**
  * BasedLoansActionProvider lets an agent borrow USDC against Base tokens with no liquidations,
@@ -69,7 +73,7 @@ buyback costs, minimum loan and deposit sizes, and per-token limit bounds.`,
     schema: EmptySchema,
   })
   async getProtocolInfo(_args: z.infer<typeof EmptySchema>): Promise<string> {
-    return this.safely(async () => toJson(await this.client.getProtocolParams()));
+    return this.safely(async () => formatProtocolParams(await this.client.getProtocolParams()));
   }
 
   /**
@@ -87,7 +91,7 @@ and the USDC currently available to borrow against it.`,
   })
   async listMarkets(args: z.infer<typeof ListMarketsSchema>): Promise<string> {
     return this.safely(async () =>
-      toJson(await this.client.listMarkets({ onlyWithFunds: args.onlyWithFunds })),
+      formatMarkets(await this.client.listMarkets({ onlyWithFunds: args.onlyWithFunds })),
     );
   }
 
@@ -106,9 +110,16 @@ plain-language explanation of each flag. Check this before lending against a tok
     schema: TokenSchema,
   })
   async getRiskReport(args: z.infer<typeof TokenSchema>): Promise<string> {
-    return this.safely(async () =>
-      toJson(await this.client.getRiskReport(this.resolveToken(args.token))),
-    );
+    return this.safely(async () => {
+      const report = await this.client.getRiskReport(this.resolveToken(args.token));
+      if (!report) {
+        throw new BasedLoansError(
+          "This token is not set up on Based Loans. Use request_token_listing to check it.",
+          "UNKNOWN_TOKEN",
+        );
+      }
+      return formatRiskReport(report);
+    });
   }
 
   /**
@@ -128,7 +139,7 @@ they keep the USDC and the lenders keep the collateral.`,
   })
   async quoteBorrow(args: z.infer<typeof QuoteSchema>): Promise<string> {
     return this.safely(async () =>
-      toJson(
+      formatQuote(
         await this.client.quoteBorrow({
           asset: this.resolveToken(args.token),
           collateralAmount: args.collateralAmount,
@@ -154,7 +165,7 @@ they keep the USDC and the lenders keep the collateral.`,
   })
   async getMyLoans(wallet: EvmWalletProvider, _args: z.infer<typeof EmptySchema>): Promise<string> {
     return this.safely(async () =>
-      toJson(await this.client.getBorrowerLoans(getAddress(wallet.getAddress()))),
+      formatLoans(await this.client.getBorrowerLoans(getAddress(wallet.getAddress()))),
     );
   }
 
@@ -177,7 +188,7 @@ available to withdraw, per-token limits, and any repaid USDC or collateral ready
     _args: z.infer<typeof EmptySchema>,
   ): Promise<string> {
     return this.safely(async () =>
-      toJson(await this.client.getLenderPosition(getAddress(wallet.getAddress()))),
+      formatLenderPosition(await this.client.getLenderPosition(getAddress(wallet.getAddress()))),
     );
   }
 
@@ -196,7 +207,7 @@ can open to submit a listing request. Nothing is submitted automatically.`,
   })
   async requestTokenListing(args: z.infer<typeof RequestTokenSchema>): Promise<string> {
     return this.safely(async () =>
-      toJson(await this.client.requestTokenListing(getAddress(args.token))),
+      formatListing(await this.client.requestTokenListing(getAddress(args.token))),
     );
   }
 
@@ -359,11 +370,11 @@ Run get_risk_report on each token first.`,
     description: `
 Claims repaid USDC from Based Loans loans this wallet funded. Use mode "redeploy" to put it straight
 back into lending instead of sending it to the wallet.`,
-    schema: LoanIdsSchema,
+    schema: ClaimProceedsSchema,
   })
   async claimProceeds(
     wallet: EvmWalletProvider,
-    args: z.infer<typeof LoanIdsSchema>,
+    args: z.infer<typeof ClaimProceedsSchema>,
   ): Promise<string> {
     return this.safely(async () =>
       this.execute(
@@ -384,11 +395,11 @@ back into lending instead of sending it to the wallet.`,
     name: "claim_collateral",
     description:
       "Claims this wallet's share of collateral from Based Loans loans it funded that passed their due date without a buyback.",
-    schema: LoanIdsSchema,
+    schema: ClaimCollateralSchema,
   })
   async claimCollateral(
     wallet: EvmWalletProvider,
-    args: z.infer<typeof LoanIdsSchema>,
+    args: z.infer<typeof ClaimCollateralSchema>,
   ): Promise<string> {
     return this.safely(async () =>
       this.execute(wallet, await this.client.buildClaimCollateral({ loanIds: args.loanIds })),
@@ -439,15 +450,20 @@ back into lending instead of sending it to the wallet.`,
         data: step.data,
         value: BigInt(step.value),
       });
-      const receipt = await wallet.waitForTransactionReceipt(hash);
-      if (receipt?.status && receipt.status !== "success") {
-        return `Error: step "${step.description}" failed (tx ${hash}). Completed before it: ${hashes.join(", ") || "none"}.`;
+      const completed = `Completed before it: ${hashes.join(", ") || "none"}.`;
+      const receipt = await wallet.waitForTransactionReceipt(hash).catch(() => undefined);
+      if (!receipt?.status) {
+        return `Error: step "${sanitizeText(step.description)}" was sent but could not be confirmed (tx ${hash}). It may still go through, so check it before trying again. ${completed}`;
+      }
+      // CDP smart wallets report "complete"; other wallets report "success".
+      if (receipt.status !== "success" && receipt.status !== "complete") {
+        return `Error: step "${sanitizeText(step.description)}" failed (tx ${hash}). ${completed}`;
       }
       hashes.push(hash);
     }
     return [
-      plan.summary,
-      ...plan.warnings.map(w => `Note: ${w}`),
+      sanitizeText(plan.summary),
+      ...plan.warnings.slice(0, MAX_WARNINGS).map(w => `Note: ${sanitizeText(w)}`),
       `Transactions: ${hashes.join(", ")}`,
     ].join("\n");
   }
@@ -462,7 +478,8 @@ back into lending instead of sending it to the wallet.`,
     try {
       return await fn();
     } catch (error) {
-      return `Error: ${error instanceof BasedLoansError ? error.message : explainError(error).message}`;
+      const { message } = error instanceof BasedLoansError ? error : explainError(error);
+      return `Error: ${sanitizeText(message)}`;
     }
   }
 }
