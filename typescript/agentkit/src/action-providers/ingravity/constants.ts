@@ -37,3 +37,11 @@ export const INGRAVITY_PRICES_USDC = {
 
 export const INGRAVITY_ACTION_PROVIDER_NAME = "ingravity_security";
 export const INGRAVITY_SDK_VERSION = "1.3.8";
+
+export const DEFAULT_MAX_SPEND_USDC = 0.15;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+export const MAX_RESPONSE_BYTES = 32_768;
+export const MAX_ERROR_BODY_LENGTH = 256;
+export const MAX_SANITIZED_STRING_LENGTH = 160;
+export const MAX_SANITIZED_ARRAY_ITEMS = 15;
+export const MAX_SANITIZED_DEPTH = 3;

@@ -7,7 +7,8 @@ export interface IngravityActionProviderConfig {
 
   /**
    * Maximum USDC expenditure allowed per action call (must be a non-negative finite number, e.g., 0.10).
-   * Enforced fail-closed before signing and via x402 spend controls.
+   * Defaults to 0.15 USDC (covering fast-ping, tx-firewall, token-rug-scanner, and defi-math-guard)
+   * and must be explicitly raised for higher-tier audits. Enforced fail-closed before signing and via x402 spend controls.
    */
   maxSpendUsdc?: number;
 

@@ -6,16 +6,24 @@ import { ActionProvider } from "../actionProvider";
 import { CreateAction } from "../actionDecorator";
 import { EvmWalletProvider } from "../../wallet-providers";
 import { Network } from "../../network";
+import { sanitizeOnchainMetadata } from "../../utils";
 import {
   BASE_CAIP2_NETWORK,
   BASE_CHAIN_ID,
   BASE_USDC_CONTRACT,
+  DEFAULT_MAX_SPEND_USDC,
+  DEFAULT_REQUEST_TIMEOUT_MS,
   ERC8021_SUFFIX_HEX,
   INGRAVITY_ACTION_PROVIDER_NAME,
   INGRAVITY_PAY_TO_WALLET,
   INGRAVITY_ROUTES,
   INGRAVITY_SDK_VERSION,
   INGRAVITY_WORKER_URL,
+  MAX_ERROR_BODY_LENGTH,
+  MAX_RESPONSE_BYTES,
+  MAX_SANITIZED_ARRAY_ITEMS,
+  MAX_SANITIZED_DEPTH,
+  MAX_SANITIZED_STRING_LENGTH,
   USDC_DECIMALS,
 } from "./constants";
 import {
@@ -36,20 +44,305 @@ import {
 
 interface ResolvedIngravityConfig {
   workerUrl: string;
-  maxSpendUsdc: number | null;
+  maxSpendUsdc: number;
   capitalAtRiskUsd: number | null;
   enableReceiptCache: boolean;
   passToken: string | null;
 }
 
+type IngravityActionKey =
+  | "fast_ping"
+  | "tx_firewall"
+  | "token_rug_scanner"
+  | "defi_math_guard"
+  | "audit_solidity"
+  | "protocol_dossier"
+  | "deep_exploit_bounty";
+
+const ACTION_RESPONSE_ALLOWLIST: Record<IngravityActionKey, readonly string[]> = {
+  fast_ping: [
+    "settled",
+    "receiptReused",
+    "status",
+    "verdict",
+    "action",
+    "signal",
+    "isSafe",
+    "targetAddress",
+    "chainId",
+    "riskScore",
+  ],
+  tx_firewall: [
+    "settled",
+    "receiptReused",
+    "status",
+    "verdict",
+    "action",
+    "riskScore",
+    "selector",
+    "decodedAction",
+    "chainId",
+    "isSafe",
+    "revocationBundle",
+  ],
+  token_rug_scanner: [
+    "settled",
+    "receiptReused",
+    "status",
+    "verdict",
+    "action",
+    "signal",
+    "canSell",
+    "tokenAddress",
+    "chainId",
+    "rugProbabilityScore",
+    "isHoneypotLikely",
+    "tier",
+  ],
+  defi_math_guard: [
+    "settled",
+    "receiptReused",
+    "status",
+    "verdict",
+    "tier",
+    "exactAmountOut",
+    "recommendedSlippageBps",
+    "amm",
+    "leverage",
+  ],
+  audit_solidity: [
+    "settled",
+    "receiptReused",
+    "status",
+    "contractName",
+    "securityScore",
+    "grade",
+    "tier",
+    "severityCounts",
+    "findings",
+    "summary",
+  ],
+  protocol_dossier: [
+    "settled",
+    "receiptReused",
+    "status",
+    "protocolName",
+    "securityScore",
+    "grade",
+    "tier",
+    "executiveSummary",
+    "invariants",
+    "findings",
+  ],
+  deep_exploit_bounty: [
+    "settled",
+    "receiptReused",
+    "status",
+    "protocol",
+    "protocolName",
+    "tier",
+    "exploitImmunityScore",
+    "vulnerabilitySeverity",
+    "safeHarborPlan",
+    "findings",
+  ],
+};
+
 /**
- * Wraps fetch so probe and paid x402 requests return HTTP redirects without following them.
+ * Wraps fetch so probe and paid x402 requests never follow redirects and enforce a request timeout.
  *
  * @param fetchImpl - Underlying fetch implementation to wrap
- * @returns Fetch function configured with redirect: "manual"
+ * @param timeoutMs - Request timeout in milliseconds
+ * @returns Fetch function configured with redirect: "manual" and AbortSignal.timeout
  */
-function createNoRedirectFetch(fetchImpl: typeof fetch = fetch): typeof fetch {
-  return (input, init) => fetchImpl(input, { ...init, redirect: "manual" });
+function createNoRedirectFetch(
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+): typeof fetch {
+  return (input, init) => {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal = init?.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
+    return fetchImpl(input, { ...init, redirect: "manual", signal });
+  };
+}
+
+/**
+ * Reads a response body as UTF-8 text up to a strict byte limit.
+ *
+ * @param response - HTTP Response to read
+ * @param maxBytes - Maximum permitted byte length
+ * @param truncateOnOverflow - When true, returns truncated text instead of throwing on overflow
+ * @returns UTF-8 response text bounded to maxBytes
+ */
+async function readBoundedText(
+  response: Response,
+  maxBytes: number,
+  truncateOnOverflow = false,
+): Promise<string> {
+  const contentLengthHeader = response.headers?.get("content-length");
+  if (!truncateOnOverflow && contentLengthHeader) {
+    const declaredBytes = Number(contentLengthHeader);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      throw new Error(`Ingravity response exceeds maximum allowed size of ${maxBytes} bytes.`);
+    }
+  }
+
+  if (response.body && typeof response.body.getReader === "function") {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let totalBytes = 0;
+    let result = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (!value) {
+          continue;
+        }
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          if (truncateOnOverflow) {
+            const overflow = totalBytes - maxBytes;
+            const keep = value.byteLength - overflow;
+            if (keep > 0) {
+              result += decoder.decode(value.subarray(0, keep), { stream: false });
+            }
+            await reader.cancel();
+            return result;
+          }
+          await reader.cancel();
+          throw new Error(`Ingravity response exceeds maximum allowed size of ${maxBytes} bytes.`);
+        }
+        result += decoder.decode(value, { stream: true });
+      }
+      result += decoder.decode();
+      return result;
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  const rawText = typeof response.text === "function" ? await response.text() : "";
+  if (Buffer.byteLength(rawText, "utf8") > maxBytes) {
+    if (truncateOnOverflow) {
+      return Buffer.from(rawText, "utf8").subarray(0, maxBytes).toString("utf8");
+    }
+    throw new Error(`Ingravity response exceeds maximum allowed size of ${maxBytes} bytes.`);
+  }
+  return rawText;
+}
+
+/**
+ * Reads and parses a JSON response while enforcing a strict maximum byte size.
+ *
+ * @param response - HTTP Response to parse
+ * @param maxBytes - Maximum permitted byte length
+ * @returns Parsed JSON value
+ */
+async function readBoundedJson(response: Response, maxBytes: number): Promise<unknown> {
+  if (
+    (response.body && typeof response.body.getReader === "function") ||
+    typeof response.text === "function"
+  ) {
+    const text = await readBoundedText(response, maxBytes, false);
+    return JSON.parse(text) as unknown;
+  }
+
+  const parsed = (await response.json()) as unknown;
+  const serialized = JSON.stringify(parsed ?? null);
+  if (Buffer.byteLength(serialized, "utf8") > maxBytes) {
+    throw new Error(`Ingravity response exceeds maximum allowed size of ${maxBytes} bytes.`);
+  }
+  return parsed;
+}
+
+/**
+ * Reads a bounded, sanitized error snippet from a non-200 response for safe inclusion in errors.
+ *
+ * @param response - Non-200 HTTP Response
+ * @returns Sanitized error snippet bounded to MAX_ERROR_BODY_LENGTH characters
+ */
+async function readSanitizedErrorSnippet(response: Response): Promise<string> {
+  try {
+    const raw = await readBoundedText(response, MAX_ERROR_BODY_LENGTH * 2, true);
+    const cleaned = sanitizeOnchainMetadata(raw, MAX_ERROR_BODY_LENGTH);
+    return cleaned || "Empty error body";
+  } catch {
+    return "Unreadable error body";
+  }
+}
+
+/**
+ * Recursively sanitizes untrusted response values with sanitizeOnchainMetadata and strict bounds.
+ *
+ * @param value - Raw value from gateway JSON
+ * @param depth - Remaining recursion depth
+ * @returns Bounded, sanitized JSON-safe value
+ */
+function sanitizeResponseValue(value: unknown, depth: number = MAX_SANITIZED_DEPTH): unknown {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value === "string") {
+    return sanitizeOnchainMetadata(value, MAX_SANITIZED_STRING_LENGTH);
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === "boolean") {
+    return value;
+  }
+  if (depth <= 0) {
+    return null;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, MAX_SANITIZED_ARRAY_ITEMS)
+      .map(item => sanitizeResponseValue(item, depth - 1));
+  }
+  if (typeof value === "object") {
+    const sanitized: Record<string, unknown> = {};
+    const entries = Object.entries(value as Record<string, unknown>).slice(
+      0,
+      MAX_SANITIZED_ARRAY_ITEMS,
+    );
+    for (const [key, val] of entries) {
+      const cleanKey = sanitizeOnchainMetadata(key, 64);
+      if (cleanKey) {
+        sanitized[cleanKey] = sanitizeResponseValue(val, depth - 1);
+      }
+    }
+    return sanitized;
+  }
+  return null;
+}
+
+/**
+ * Filters a gateway JSON object through an action-specific allowlist and sanitizes all fields.
+ *
+ * @param payload - Parsed JSON response from Ingravity gateway
+ * @param actionKey - Action key selecting the permitted top-level fields
+ * @returns Allowlisted, sanitized structured object safe for LLM context
+ */
+function sanitizeAllowlistedResponse(
+  payload: unknown,
+  actionKey: IngravityActionKey,
+): Record<string, unknown> {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("Ingravity gateway returned an invalid non-object JSON payload.");
+  }
+  const source = payload as Record<string, unknown>;
+  const allowlist = ACTION_RESPONSE_ALLOWLIST[actionKey];
+  const output: Record<string, unknown> = {};
+
+  for (const field of allowlist) {
+    if (Object.prototype.hasOwnProperty.call(source, field) && source[field] !== undefined) {
+      output[field] = sanitizeResponseValue(source[field]);
+    }
+  }
+  return output;
 }
 
 /**
@@ -87,15 +380,12 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
   constructor(config: IngravityActionProviderConfig = {}) {
     super(INGRAVITY_ACTION_PROVIDER_NAME, []);
 
-    let resolvedMaxSpend: number | null = null;
-    if (config.maxSpendUsdc != null) {
-      const parsedLimit = Number(config.maxSpendUsdc);
-      if (!Number.isFinite(parsedLimit) || parsedLimit < 0) {
-        throw new Error(
-          `Invalid maxSpendUsdc "${config.maxSpendUsdc}": must be a non-negative finite number.`,
-        );
-      }
-      resolvedMaxSpend = parsedLimit;
+    const rawMaxSpend = config.maxSpendUsdc ?? DEFAULT_MAX_SPEND_USDC;
+    const parsedLimit = Number(rawMaxSpend);
+    if (!Number.isFinite(parsedLimit) || parsedLimit < 0) {
+      throw new Error(
+        `Invalid maxSpendUsdc "${config.maxSpendUsdc}": must be a non-negative finite number.`,
+      );
     }
 
     const normalizedUrl = (config.workerUrl ?? INGRAVITY_WORKER_URL).trim().replace(/\/$/, "");
@@ -105,15 +395,13 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
     } catch {
       throw new Error(`Invalid Ingravity workerUrl "${normalizedUrl}".`);
     }
-    const isLocalhost =
-      parsedOrigin.hostname === "localhost" || parsedOrigin.hostname === "127.0.0.1";
-    if (parsedOrigin.protocol !== "https:" && !(isLocalhost && parsedOrigin.protocol === "http:")) {
+    if (parsedOrigin.protocol !== "https:") {
       throw new Error(`Ingravity workerUrl must use HTTPS: "${normalizedUrl}".`);
     }
 
     this.config = {
       workerUrl: normalizedUrl,
-      maxSpendUsdc: resolvedMaxSpend,
+      maxSpendUsdc: parsedLimit,
       capitalAtRiskUsd: config.capitalAtRiskUsd != null ? Number(config.capitalAtRiskUsd) : null,
       enableReceiptCache: config.enableReceiptCache !== false,
       passToken:
@@ -144,7 +432,7 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
     const chainId = args.chainId ?? BASE_CHAIN_ID;
     const encodedAddr = encodeURIComponent(args.address);
     const path = `${INGRAVITY_ROUTES.FAST_PING}?address=${encodedAddr}&chainId=${chainId}`;
-    const result = await this.executeX402Request(walletProvider, "GET", path, null, {
+    const result = await this.executeX402Request(walletProvider, "GET", path, null, "fast_ping", {
       cacheTarget: `${args.address}:${chainId}`,
     });
     return JSON.stringify(result, null, 2);
@@ -187,6 +475,7 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
       "POST",
       INGRAVITY_ROUTES.TX_FIREWALL,
       payload,
+      "tx_firewall",
       { cacheTarget: `${args.to}:${payload.data}:${payload.chainId}` },
     );
     return JSON.stringify(result, null, 2);
@@ -228,6 +517,7 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
       "POST",
       INGRAVITY_ROUTES.TOKEN_RUG_SCANNER,
       payload,
+      "token_rug_scanner",
       {
         tier: args.tier ?? "FULL",
         cacheTarget: `${args.tokenAddress ?? "code"}:${payload.chainId}:${payload.tier}`,
@@ -272,6 +562,7 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
       "POST",
       INGRAVITY_ROUTES.DEFI_MATH_GUARD,
       payload,
+      "defi_math_guard",
       { tier: args.tier ?? "FULL", cacheTarget: cacheKey },
     );
     return JSON.stringify(result, null, 2);
@@ -315,6 +606,7 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
       "POST",
       INGRAVITY_ROUTES.AUDIT_SOLIDITY,
       payload,
+      "audit_solidity",
       {
         tier: args.tier ?? "FULL",
         cacheTarget: `${solLabel}:${args.code.length}:${payload.tier}`,
@@ -363,6 +655,7 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
       "POST",
       INGRAVITY_ROUTES.PROTOCOL_DOSSIER,
       payload,
+      "protocol_dossier",
       {
         tier: args.tier ?? "FULL",
         cacheTarget: `${args.protocolName ?? "protocol"}:${args.contracts.length}:${payload.tier}`,
@@ -411,6 +704,7 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
       "POST",
       INGRAVITY_ROUTES.DEEP_EXPLOIT_BOUNTY,
       payload,
+      "deep_exploit_bounty",
       {
         tier: args.tier ?? "FULL",
         cacheTarget: `${args.protocolName}:${args.poolAddress ?? "default"}:${payload.tier}`,
@@ -449,11 +743,9 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
   ): x402Client {
     const client = new x402Client();
 
-    if (this.config.maxSpendUsdc != null) {
-      client.setSpendControls({
-        maxAmountPerPayment: this.config.maxSpendUsdc,
-      });
-    }
+    client.setSpendControls({
+      maxAmountPerPayment: this.config.maxSpendUsdc,
+    });
 
     const expectedAtomic = approvedOption.amount ?? approvedOption.maxAmountRequired;
     const expectedScheme = approvedOption.scheme ?? "exact";
@@ -505,16 +797,18 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
    * @param method - HTTP method ("GET" or "POST")
    * @param path - Endpoint path including /api/v1/ prefix and optional query string
    * @param body - Optional JSON request payload for POST requests
+   * @param actionKey - Action key used to allowlist and sanitize structured output fields
    * @param options - Optional tier and receipt cache key metadata
-   * @returns Parsed JSON response from the Ingravity gateway
+   * @returns Allowlisted, sanitized structured JSON response from the Ingravity gateway
    */
   private async executeX402Request(
     walletProvider: EvmWalletProvider,
     method: "GET" | "POST",
     path: string,
     body: Record<string, unknown> | null,
+    actionKey: IngravityActionKey,
     options: IngravityExecutionOptions = {},
-  ): Promise<unknown> {
+  ): Promise<Record<string, unknown>> {
     const url = `${this.config.workerUrl}${path}`;
     const cacheKey = `${path.split("?")[0]}::${options.cacheTarget ?? ""}`.toLowerCase();
     const safeFetch = createNoRedirectFetch();
@@ -522,11 +816,8 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
     const headers: Record<string, string> = {
       Accept: "application/json",
       "User-Agent": `coinbase-agentkit-ingravity/${INGRAVITY_SDK_VERSION}`,
+      "X-Agent-Budget": String(this.config.maxSpendUsdc),
     };
-
-    if (this.config.maxSpendUsdc != null) {
-      headers["X-Agent-Budget"] = String(this.config.maxSpendUsdc);
-    }
 
     if (this.config.passToken) {
       headers["X-Ingravity-Pass"] = this.config.passToken;
@@ -546,35 +837,35 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
       requestInit.body = JSON.stringify(body);
     }
 
-    // Step 1: Probe request without following redirects (succeeds if cached receipt or pass is valid)
+    // Step 1: Probe request without following redirects and with timeout (succeeds if cached receipt or pass is valid)
     const probeResponse = await safeFetch(url, requestInit);
 
     if (probeResponse.ok) {
-      return this.finalizeSuccessResponse(probeResponse, cacheKey);
+      return this.finalizeSuccessResponse(probeResponse, cacheKey, actionKey);
     }
 
     if (probeResponse.status !== 402) {
-      const errText = await probeResponse.text();
-      throw new Error(`Ingravity gateway returned status ${probeResponse.status}: ${errText}`);
+      const errSnippet = await readSanitizedErrorSnippet(probeResponse);
+      throw new Error(`Ingravity gateway returned status ${probeResponse.status}: ${errSnippet}`);
     }
 
     // Step 2: Inspect x402 v2 challenge (atomic accepts[0].amount, asset, network, payTo) before signing
     const acceptOption = await this.parseX402V2Accept(probeResponse);
     this.validatePaymentOption(acceptOption);
 
-    // Step 3: Settle gaslessly via @x402/fetch + @x402/evm with spendControls, term pinning, and no redirects
+    // Step 3: Settle gaslessly via @x402/fetch + @x402/evm with spendControls, term pinning, timeout, and no redirects
     const client = this.createX402Client(walletProvider, acceptOption);
     const fetchWithPayment = wrapFetchWithPayment(safeFetch, client);
 
     const paidResponse = await fetchWithPayment(url, requestInit);
     if (!paidResponse.ok) {
-      const errText = await paidResponse.text();
+      const errSnippet = await readSanitizedErrorSnippet(paidResponse);
       throw new Error(
-        `Ingravity gateway rejected x402 payment (${paidResponse.status}): ${errText}`,
+        `Ingravity gateway rejected x402 payment (${paidResponse.status}): ${errSnippet}`,
       );
     }
 
-    return this.finalizeSuccessResponse(paidResponse, cacheKey);
+    return this.finalizeSuccessResponse(paidResponse, cacheKey, actionKey);
   }
 
   /**
@@ -587,7 +878,7 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
     let challenge: X402ChallengePayload | null = null;
 
     const paymentRequiredHeader = response.headers.get("PAYMENT-REQUIRED");
-    if (paymentRequiredHeader) {
+    if (paymentRequiredHeader && paymentRequiredHeader.length <= MAX_RESPONSE_BYTES) {
       try {
         const decoded = Buffer.from(paymentRequiredHeader, "base64").toString("utf8");
         challenge = JSON.parse(decoded) as X402ChallengePayload;
@@ -598,7 +889,7 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
 
     if (!challenge || !Array.isArray(challenge.accepts) || challenge.accepts.length === 0) {
       try {
-        challenge = (await response.json()) as X402ChallengePayload;
+        challenge = (await readBoundedJson(response, MAX_RESPONSE_BYTES)) as X402ChallengePayload;
       } catch {
         challenge = null;
       }
@@ -648,28 +939,34 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
       );
     }
 
-    if (this.config.maxSpendUsdc != null) {
-      const requestedAtomic = BigInt(rawAtomic);
-      const maxAtomic = parseUnits(this.config.maxSpendUsdc.toString(), USDC_DECIMALS);
-      if (requestedAtomic > maxAtomic) {
-        const formattedUsdc = formatUnits(requestedAtomic, USDC_DECIMALS);
-        throw new Error(
-          `Action requires $${formattedUsdc} USDC (${rawAtomic} atomic units), exceeding configured maxSpendUsdc limit of $${this.config.maxSpendUsdc} USDC.`,
-        );
-      }
+    const requestedAtomic = BigInt(rawAtomic);
+    const maxAtomic = parseUnits(this.config.maxSpendUsdc.toString(), USDC_DECIMALS);
+    if (requestedAtomic > maxAtomic) {
+      const formattedUsdc = formatUnits(requestedAtomic, USDC_DECIMALS);
+      throw new Error(
+        `Action requires $${formattedUsdc} USDC (${rawAtomic} atomic units), exceeding configured maxSpendUsdc limit of $${this.config.maxSpendUsdc} USDC.`,
+      );
     }
   }
 
   /**
-   * Parses a successful 200 OK gateway response and caches any issued receipt token.
+   * Parses a bounded 200 OK gateway response, caches any receipt token, and sanitizes allowlisted fields.
    *
    * @param response - HTTP 200 Response from the Ingravity gateway
    * @param cacheKey - Normalized cache key for session receipt reuse
-   * @returns Parsed JSON body from the response
+   * @param actionKey - Action key selecting permitted structured output fields
+   * @returns Allowlisted, sanitized structured JSON object
    */
-  private async finalizeSuccessResponse(response: Response, cacheKey: string): Promise<unknown> {
-    const payload = (await response.json()) as Record<string, unknown>;
-    const headerReceipt = response.headers.get("X-Ingravity-Receipt-Token");
+  private async finalizeSuccessResponse(
+    response: Response,
+    cacheKey: string,
+    actionKey: IngravityActionKey,
+  ): Promise<Record<string, unknown>> {
+    const payload = (await readBoundedJson(response, MAX_RESPONSE_BYTES)) as Record<
+      string,
+      unknown
+    >;
+    const headerReceipt = response.headers?.get("X-Ingravity-Receipt-Token");
     const bodyReceipt =
       payload && typeof payload.receiptToken === "string" ? payload.receiptToken : null;
     const receiptToken = headerReceipt ?? bodyReceipt;
@@ -678,7 +975,7 @@ export class IngravityActionProvider extends ActionProvider<EvmWalletProvider> {
       this.receiptCache.set(cacheKey, receiptToken);
     }
 
-    return payload;
+    return sanitizeAllowlistedResponse(payload, actionKey);
   }
 }
 

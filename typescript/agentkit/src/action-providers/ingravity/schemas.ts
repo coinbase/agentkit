@@ -26,6 +26,7 @@ export const FastPingSchema = z
       .describe("EVM contract, token, or spender address (0x...) to evaluate."),
     chainId: SupportedChainIdSchema,
   })
+  .strip()
   .describe("Parameters for ingravity_fast_ping ($0.005 USDC binary SAFE/DANGER gate).");
 
 /**
@@ -61,6 +62,7 @@ export const TxFirewallSchema = z
       .optional()
       .describe("Optional protected capital value in USD for pre-flight SLA quoting."),
   })
+  .strip()
   .describe("Parameters for ingravity_tx_firewall ($0.10 USDC pre-sign drainer firewall).");
 
 /**
@@ -81,6 +83,7 @@ export const TokenRugScannerSchema = z
     tokenName: z.string().optional().describe("Optional token ticker or label for the report."),
     tier: TierSchema,
   })
+  .strip()
   .refine(val => Boolean(val.tokenAddress || val.code), {
     message: "Provide at least one of 'tokenAddress' or 'code'.",
   })
@@ -123,6 +126,7 @@ export const DefiMathGuardSchema = z
           .optional()
           .describe("Optional attacker gas cost in input token atomic units."),
       })
+      .strip()
       .optional()
       .describe("Optional constant-product AMM swap parameters for exact BigInt MEV analysis."),
     leverage: z
@@ -150,10 +154,12 @@ export const DefiMathGuardSchema = z
           .optional()
           .describe("Fee buffer in basis points deducted from initial margin (default 10)."),
       })
+      .strip()
       .optional()
       .describe("Optional perpetual/margin position parameters for exact liquidation math."),
     tier: TierSchema,
   })
+  .strip()
   .refine(val => Boolean(val.amm || val.leverage), {
     message: "Provide at least one of 'amm' or 'leverage'.",
   })
@@ -187,6 +193,7 @@ export const AuditSoliditySchema = z
       .describe("Optional owner/multisig recipient (0x...) for Safe-Harbor rescue calldata."),
     tier: TierSchema,
   })
+  .strip()
   .describe("Parameters for ingravity_audit_solidity (24-vector deterministic Solidity audit).");
 
 /**
@@ -196,10 +203,12 @@ export const ProtocolDossierSchema = z
   .object({
     contracts: z
       .array(
-        z.object({
-          name: z.string().min(1).describe("Contract filename or identifier (e.g., Vault.sol)."),
-          code: z.string().min(10).describe("Non-empty Solidity (.sol) source code."),
-        }),
+        z
+          .object({
+            name: z.string().min(1).describe("Contract filename or identifier (e.g., Vault.sol)."),
+            code: z.string().min(10).describe("Non-empty Solidity (.sol) source code."),
+          })
+          .strip(),
       )
       .min(1, "Must provide at least one Solidity contract")
       .max(20, "Maximum of 20 contracts per dossier")
@@ -226,6 +235,7 @@ export const ProtocolDossierSchema = z
       .describe("Optional owner/multisig recipient (0x...) for Safe-Harbor rescue calldata."),
     tier: TierSchema,
   })
+  .strip()
   .describe("Parameters for ingravity_protocol_dossier (multi-contract cross-reentrancy audit).");
 
 /**
@@ -259,4 +269,5 @@ export const DeepExploitBountySchema = z
       .describe("Optional Solidity (.sol) contract source code for static exploit analysis."),
     tier: TierSchema,
   })
+  .strip()
   .describe("Parameters for ingravity_deep_exploit_bounty (flash-loan simulation & Safe-Harbor).");

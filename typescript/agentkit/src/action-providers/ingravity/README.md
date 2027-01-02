@@ -42,6 +42,8 @@ const agentKit = await AgentKit.from({
 ## Security & Budget Guardrails
 
 - **Gasless Zero-Custody x402 v2:** Uses `@x402/fetch` and `@x402/evm` EIP-3009 `PAYMENT-SIGNATURE` via `walletProvider.toSigner()`. Never requests ERC-20 `approve()`.
-- **Strict Spend Controls & Retry Term Pinning:** Validates atomic `accepts[0]` terms (`network`, Base USDC `asset`, `payTo` recipient, and `maxSpendUsdc` via exact `BigInt` math + `x402Client.setSpendControls` / `registerPolicy`) and disables HTTP redirects (`redirect: "manual"`) on all probe and paid requests.
+- **Finite Default Spend Cap & Retry Term Pinning:** Defaults `maxSpendUsdc` to `$0.15` USDC (blocking higher-cost tiers such as `$0.85`–`$45.00` audits unless explicitly raised). Validates atomic `accepts[0]` terms (`network`, Base USDC `asset`, `payTo` recipient, and `maxSpendUsdc` via exact `BigInt` math + `x402Client.setSpendControls` / `registerPolicy`).
+- **Strict HTTPS, Timeouts & No Redirects:** Strictly requires `https://` for `workerUrl`, disables HTTP redirects (`redirect: "manual"`), and enforces `AbortSignal.timeout` on all probe and paid requests.
+- **Prompt-Injection Defense:** Caps response and error body sizes, allowlists structured output fields per action, and sanitizes all returned strings via `sanitizeOnchainMetadata`.
 - **Session Receipt & Prepaid Pass Support:** Caches `X-Ingravity-Receipt-Token` headers to prevent duplicate session charges and supports optional `passToken` (`X-Ingravity-Pass`) for prepaid zero-facilitator calls.
 - **ERC-8021 Attribution:** Exports `encodeErc8021Calldata` carrying Base Builder Code `bc_i26d7owr`.
