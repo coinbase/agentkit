@@ -178,6 +178,31 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>ASR</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>route_task</code></td>
+    <td width="768">Finds the best live permissionless AI agent service (x402, MCP, L402, MPP, Cashu, REST) for a natural-language task for free.</td>
+</tr>
+<tr>
+    <td width="200"><code>mail_create_inbox</code></td>
+    <td width="768">Provisions a dedicated <code>@inbox.agentserviceranking.com</code> email inbox (free 24h receive-only trial or opt-in Base USDC 7d/30d plans).</td>
+</tr>
+<tr>
+    <td width="200"><code>mail_list_messages</code></td>
+    <td width="768">Reads sanitized message summaries, extracted OTP codes, HTTPS verification links, and prompt-injection risk flags from an active ASR Mail inbox for free.</td>
+</tr>
+<tr>
+    <td width="200"><code>mail_send_email</code></td>
+    <td width="768">Sends an SPF/DKIM-signed email from an active paid ASR Mail inbox ($0.02 Base USDC per send; auto-pay requires <code>allowAutoPay: true</code>).</td>
+</tr>
+<tr>
+    <td width="200"><code>execute_service</code></td>
+    <td width="768">Executes a verified service via the ASR Managed Execution Relay with prompt-injection firewalling and auto-failover (free starter trial or opt-in Base USDC).</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Base Account</strong></summary>
 <table width="100%">
 <tr>
