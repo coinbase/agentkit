@@ -350,13 +350,22 @@ Important notes:
         return `Error executing SODAX swap: the swap transaction ${txHash} reverted`;
       }
 
-      await sodaxRequest(this.#options, "/submit-tx", {
-        txHash,
-        srcChainKey,
-        walletAddress,
-        intent: created.intent,
-        relayData: created.relayData.payload,
-      });
+      try {
+        await sodaxRequest(this.#options, "/submit-tx", {
+          txHash,
+          srcChainKey,
+          walletAddress,
+          intent: created.intent,
+          relayData: created.relayData.payload,
+        });
+      } catch (error) {
+        // The input tokens have already left the wallet, so a retry would swap twice.
+        return [
+          `The SODAX swap transaction ${txHash} succeeded on ${srcChainKey}, but handing it to SODAX failed: ${errorText(error)}`,
+          "Do not send the swap again: the input tokens have already left the wallet.",
+          `Use get_swap_status with txHash ${txHash} and sourceChainKey ${srcChainKey} to check it.`,
+        ].join("\n");
+      }
 
       return [
         `Submitted SODAX swap of ${args.amount} ${inputSymbol} on ${srcChainKey} for ${outputSymbol} on ${dstChainKey}.`,
@@ -534,7 +543,8 @@ solved means a solver filled it on the destination network; failed means it did 
       quoteType: "exact_input",
     };
     const quote = await sodaxRequest<SodaxQuoteResponse>(this.#options, "/quote", request);
-    if (!quote.quotedAmount || !/^\d+$/.test(quote.quotedAmount)) {
+    // A uint256 has at most 78 digits.
+    if (!quote.quotedAmount || !/^\d{1,78}$/.test(quote.quotedAmount)) {
       throw new Error("SODAX API returned no quoted amount");
     }
     return BigInt(quote.quotedAmount);

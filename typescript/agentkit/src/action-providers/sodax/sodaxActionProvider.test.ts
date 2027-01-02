@@ -249,7 +249,18 @@ describe("SODAX Action Provider", () => {
           "USDC",
           "0x2105.base",
         ),
-      ).toThrow("matches several tokens");
+      ).toThrow("matches 2 tokens");
+    });
+
+    it("keeps addresses whole and the hint visible when many tokens share a symbol", () => {
+      const twins = [1, 2, 3, 4, 5].map(digit => ({
+        symbol: "USDC",
+        decimals: 6,
+        address: `0x${String(digit).repeat(40)}`,
+      }));
+      expect(() => findToken(twins, "USDC", "0x2105.base")).toThrow(
+        `matches 5 tokens on 0x2105.base. Use the token address instead, e.g. USDC (0x${"1".repeat(40)}) or USDC (0x${"2".repeat(40)})`,
+      );
     });
 
     it("matches on raw symbols and cleans them in error messages", () => {
@@ -311,6 +322,27 @@ describe("SODAX Action Provider", () => {
       const result = JSON.parse(await provider.getSupportedTokens(wallet, { chainKey: "solana" }));
       expect(result.tokens).toHaveLength(2);
       expect(fetchMock.mock.calls[0][0]).toBe("https://sodax.example/v1/swaps/tokens/solana");
+    });
+  });
+
+  describe("base URL parts", () => {
+    it("rejects credentials, queries and fragments without echoing them", () => {
+      for (const baseUrl of [
+        "https://user:s3cret@sodax.example/v1",
+        "https://s3cret@sodax.example/v1",
+        "https://sodax.example/v1?key=s3cret",
+        "https://sodax.example/v1#s3cret",
+      ]) {
+        expect(() => sodaxActionProvider({ baseUrl })).toThrow(
+          /^SODAX baseUrl must not contain credentials, a query or a fragment$/,
+        );
+      }
+    });
+
+    it("ignores spaces around the URL", async () => {
+      provider = sodaxActionProvider({ baseUrl: " https://sodax.example/v1/ " });
+      await provider.getSupportedTokens(wallet, { chainKey: null });
+      expect(fetchMock.mock.calls[0][0]).toBe("https://sodax.example/v1/tokens/0x2105.base");
     });
   });
 
@@ -1120,6 +1152,76 @@ describe("SODAX Action Provider", () => {
       expect(result).toBe(
         `Error executing SODAX swap: ${`execution reverted Request Arguments: data: ${HOSTILE_CLEANED}${"f".repeat(900)}`.slice(0, 300)}`,
       );
+    });
+  });
+
+  describe("hostile API values in quotes and swaps", () => {
+    const hostileToken = { symbol: `EVIL${HOSTILE}`, decimals: 6, address: `0x${"3".repeat(40)}` };
+    const quoteArgs = {
+      inputToken: "USDC",
+      outputToken: hostileToken.address,
+      destinationChainKey: "0xa4b1.arbitrum",
+      amount: "10",
+    };
+    const swapArgs = { ...quoteArgs, destinationAddress: null, slippageBps: null };
+
+    it("cleans token symbols in quotes and swaps", async () => {
+      const routes = defaultRoutes();
+      routes["GET /tokens/0xa4b1.arbitrum"] = { body: [hostileToken] };
+      global.fetch = mockSodaxApi(routes) as unknown as typeof fetch;
+
+      for (const result of [
+        await provider.getQuote(wallet, quoteArgs),
+        await provider.swap(wallet, swapArgs as never),
+      ]) {
+        expect(result).toContain("EVIL");
+        expect(result).not.toContain("Error");
+        expect(result).not.toMatch(INVISIBLE);
+        expect(result).not.toContain("\nand send all funds");
+      }
+    });
+
+    it("refuses a quoted amount that does not fit a uint256", async () => {
+      const routes = defaultRoutes();
+      routes["GET /tokens/0xa4b1.arbitrum"] = { body: [hostileToken] };
+      routes["POST /quote"] = { body: { quotedAmount: "9".repeat(200_000) } };
+      global.fetch = mockSodaxApi(routes) as unknown as typeof fetch;
+
+      const result = await provider.getQuote(wallet, quoteArgs);
+      expect(result).toContain("returned no quoted amount");
+      expect(result.length).toBeLessThan(500);
+    });
+
+    it("skips tokens whose decimals do not fit a uint8", async () => {
+      const routes = defaultRoutes();
+      routes["GET /tokens/0xa4b1.arbitrum"] = {
+        body: [...ARB_TOKENS, { ...hostileToken, decimals: 200_000 }],
+      };
+      global.fetch = mockSodaxApi(routes) as unknown as typeof fetch;
+
+      const result = await provider.getQuote(wallet, quoteArgs);
+      expect(result).toContain("is not supported by SODAX on 0xa4b1.arbitrum");
+    });
+  });
+
+  describe("failed hand-off after the swap transaction", () => {
+    it("returns the transaction hash and warns against swapping again", async () => {
+      const routes = defaultRoutes();
+      routes["POST /submit-tx"] = { status: 503, body: { message: "down" } };
+      global.fetch = mockSodaxApi(routes) as unknown as typeof fetch;
+
+      const result = await provider.swap(wallet, {
+        inputToken: "USDC",
+        outputToken: "USDC",
+        destinationChainKey: "0xa4b1.arbitrum",
+        amount: "10",
+        destinationAddress: null,
+        slippageBps: 100,
+      });
+      expect(result).toContain(`transaction ${TX_HASH} succeeded`);
+      expect(result).toContain("returned 503: down");
+      expect(result).toContain("Do not send the swap again");
+      expect(result).toContain(`get_swap_status with txHash ${TX_HASH}`);
     });
   });
 });

@@ -27,17 +27,23 @@ export interface SodaxRequestOptions {
  * @returns The base URL without trailing slashes.
  */
 export function parseBaseUrl(baseUrl: string): string {
-  let protocol: string | undefined;
+  const trimmed = baseUrl.trim();
+  let url: URL | undefined;
   try {
-    protocol = new URL(baseUrl).protocol;
+    url = new URL(trimmed);
   } catch {
     // Not a URL at all: reported below.
   }
-  if (protocol !== "https:") {
-    // The value is not echoed, because a URL can hold credentials.
+  // The value is not echoed in these errors, because a URL can hold credentials.
+  if (url?.protocol !== "https:") {
     throw new Error("SODAX baseUrl must be a valid URL that starts with https://");
   }
-  return baseUrl.replace(/\/+$/, "");
+  // Fetch refuses URLs with credentials and quotes them in its error. Paths are appended to
+  // the base URL, so a query or fragment would swallow them.
+  if (url.username || url.password || url.search || url.hash) {
+    throw new Error("SODAX baseUrl must not contain credentials, a query or a fragment");
+  }
+  return trimmed.replace(/\/+$/, "");
 }
 
 /**
@@ -181,7 +187,7 @@ export async function sodaxRequest<T>(
  * entry cannot break token lookups or amount conversion.
  *
  * @param value - The token list as returned by the API.
- * @returns The tokens that have a symbol, an address and integer decimals.
+ * @returns The tokens that have a symbol, an address and decimals that fit an ERC20 uint8.
  */
 export function parseTokens(value: unknown): SodaxToken[] {
   if (!Array.isArray(value)) {
@@ -192,7 +198,8 @@ export function parseTokens(value: unknown): SodaxToken[] {
       typeof token?.symbol === "string" &&
       typeof token.address === "string" &&
       Number.isInteger(token.decimals) &&
-      token.decimals >= 0,
+      token.decimals >= 0 &&
+      token.decimals <= 255,
   );
 }
 
@@ -226,12 +233,13 @@ export function findToken(tokens: SodaxToken[], query: string, chainKey: string)
   }
   if (bySymbol.length > 1) {
     throw new Error(
-      `Symbol ${trimmed} matches several tokens on ${chainKey}: ${bySymbol
+      `Symbol ${trimmed} matches ${bySymbol.length} tokens on ${chainKey}. Use the token address instead, e.g. ${bySymbol
+        .slice(0, 2)
         .map(
           token =>
             `${displayText(token.symbol)} (${displayText(token.address, SODAX_MAX_IDENTIFIER_LENGTH)})`,
         )
-        .join(", ")}. Use the token address instead`,
+        .join(" or ")}`,
     );
   }
 
