@@ -13,6 +13,16 @@ pyth/
 └── README.md                     # This file
 ```
 
+## API Key
+
+`fetch_price` needs a Pyth API key. Create one at [Pyth Terminal](https://app.pyth.com/signup), then set it in your environment:
+
+```dotenv
+PYTH_API_KEY=your-pyth-api-key
+```
+
+You can also pass it directly with `pythActionProvider({ apiKey })`. `fetch_price_feed` works without a key.
+
 ## Actions
 
 - `fetch_price_feed`: Fetch the price feed ID for a given asset

@@ -17,6 +17,16 @@ tests/action_providers/pyth/
 └── test_pyth_action_provider.py    # Test for Pyth action provider
 ```
 
+## API Key
+
+`fetch_price` needs a Pyth API key. Create one at [Pyth Terminal](https://app.pyth.com/signup), then set it in your environment:
+
+```dotenv
+PYTH_API_KEY=your-pyth-api-key
+```
+
+You can also pass it directly with `pyth_action_provider(api_key=...)`. `fetch_price_feed` works without a key.
+
 ## Actions
 
 - `fetch_price_feed`: Fetch the price feed ID for a given asset

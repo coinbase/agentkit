@@ -1,6 +1,9 @@
 import json
 from unittest.mock import patch
 
+import pytest
+import requests
+
 from coinbase_agentkit.action_providers.pyth.pyth_action_provider import pyth_action_provider
 
 MOCK_TOKEN_SYMBOL = "BTC"
@@ -103,7 +106,7 @@ def test_pyth_fetch_price_feed_http_error():
     """Test pyth fetch price feed error with HTTP error."""
     with patch("requests.get") as mock_get:
         mock_get.return_value.ok = False
-        mock_get.return_value.status = 404
+        mock_get.return_value.status_code = 404
 
         result = pyth_action_provider().fetch_price_feed(
             {"token_symbol": MOCK_TOKEN_SYMBOL, "quote_currency": "USD", "asset_type": "crypto"}
@@ -145,13 +148,45 @@ def test_pyth_fetch_price_http_error():
     """Test pyth fetch price error with HTTP error."""
     with patch("requests.get") as mock_get:
         mock_get.return_value.ok = False
-        mock_get.return_value.status = 404
+        mock_get.return_value.status_code = 404
 
         result = pyth_action_provider().fetch_price({"price_feed_id": MOCK_PRICE_FEED_ID})
 
         parsed_result = json.loads(result)
         assert parsed_result["success"] is False
         assert "HTTP error! status: 404" in parsed_result["error"]
+
+
+def test_pyth_fetch_price_sends_api_key(monkeypatch):
+    """Test that the API key is sent from the argument or the environment."""
+    monkeypatch.setenv("PYTH_API_KEY", "env-key")
+    with patch("requests.get") as mock_get:
+        mock_get.return_value.ok = True
+        mock_get.return_value.json.return_value = {"parsed": []}
+
+        args = {"price_feed_id": MOCK_PRICE_FEED_ID}
+        pyth_action_provider(api_key="test-key").fetch_price(args)
+        pyth_action_provider().fetch_price(args)
+
+        headers = [call.kwargs["headers"] for call in mock_get.call_args_list]
+        assert headers == [
+            {"Authorization": "Bearer test-key"},
+            {"Authorization": "Bearer env-key"},
+        ]
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_pyth_fetch_price_unauthorized(status_code):
+    """Test that a missing or rejected API key is explained."""
+    response = requests.Response()
+    response.status_code = status_code
+
+    with patch("requests.get", return_value=response):
+        result = pyth_action_provider().fetch_price({"price_feed_id": MOCK_PRICE_FEED_ID})
+
+        parsed_result = json.loads(result)
+        assert parsed_result["success"] is False
+        assert "PYTH_API_KEY" in parsed_result["error"]
 
 
 def test_pyth_fetch_price_equity_preference():

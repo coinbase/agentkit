@@ -4,14 +4,29 @@ import { CreateAction } from "../actionDecorator";
 import { PythFetchPriceFeedIDSchema, PythFetchPriceSchema } from "./schemas";
 
 /**
+ * Configuration options for the PythActionProvider.
+ */
+export interface PythActionProviderConfig {
+  /**
+   * Pyth API key, needed to fetch prices. Defaults to the PYTH_API_KEY environment variable.
+   */
+  apiKey?: string;
+}
+
+/**
  * PythActionProvider is an action provider for Pyth.
  */
 export class PythActionProvider extends ActionProvider {
+  readonly #apiKey?: string;
+
   /**
    * Constructs a new PythActionProvider.
+   *
+   * @param config - Optional configuration for the provider.
    */
-  constructor() {
+  constructor(config: PythActionProviderConfig = {}) {
     super("pyth", []);
+    this.#apiKey = config.apiKey || process.env.PYTH_API_KEY;
   }
 
   /**
@@ -127,7 +142,16 @@ action to retrieve the price feed ID before invoking the pyth_fetch_price action
   })
   async fetchPrice(args: z.infer<typeof PythFetchPriceSchema>): Promise<string> {
     const url = `https://hermes.pyth.network/v2/updates/price/latest?ids[]=${args.priceFeedID}`;
-    const response = await fetch(url);
+    const response = await fetch(url, {
+      headers: this.#apiKey ? { Authorization: `Bearer ${this.#apiKey}` } : {},
+    });
+
+    if (response.status === 401 || response.status === 403) {
+      return JSON.stringify({
+        success: false,
+        error: `Pyth rejected the request (HTTP ${response.status}). Fetching prices requires a valid Pyth API key. Set PYTH_API_KEY or pass apiKey to pythActionProvider.`,
+      });
+    }
 
     if (!response.ok) {
       return JSON.stringify({
@@ -181,4 +205,11 @@ action to retrieve the price feed ID before invoking the pyth_fetch_price action
   supportsNetwork = () => true;
 }
 
-export const pythActionProvider = () => new PythActionProvider();
+/**
+ * Creates a new PythActionProvider.
+ *
+ * @param config - Optional configuration for the provider.
+ * @returns A new PythActionProvider.
+ */
+export const pythActionProvider = (config: PythActionProviderConfig = {}) =>
+  new PythActionProvider(config);
