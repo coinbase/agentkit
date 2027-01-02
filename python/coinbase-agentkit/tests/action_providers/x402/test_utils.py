@@ -1,11 +1,17 @@
 """Tests for x402 service allowlist matching."""
 
+from unittest.mock import MagicMock
+
 import pytest
 
 from coinbase_agentkit.action_providers.x402.utils import (
+    convert_whole_units_to_atomic,
+    filter_by_max_price,
     is_service_registered,
     validate_payment_limit,
 )
+from coinbase_agentkit.network import Network
+from coinbase_agentkit.wallet_providers.evm_wallet_provider import EvmWalletProvider
 
 
 @pytest.mark.parametrize(
@@ -143,3 +149,44 @@ def test_validate_payment_limit_accepts_amount_below_limit():
     """A payment below the limit is accepted."""
     result = validate_payment_limit("1999999", 2.01)
     assert result["is_valid"] is True
+
+
+USDC_BASE_MAINNET = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+
+
+def _base_mainnet_wallet():
+    wallet = MagicMock(spec=EvmWalletProvider)
+    wallet.get_network.return_value = Network(
+        protocol_family="evm", network_id="base-mainnet", chain_id="8453"
+    )
+    return wallet
+
+
+@pytest.mark.parametrize(
+    ("whole_units", "expected"),
+    [(2.01, "2010000"), (4.10, "4100000"), (8.03, "8030000"), (0.29, "290000"), (1.0, "1000000")],
+)
+def test_convert_whole_units_to_atomic_is_exact(whole_units, expected):
+    """Whole-unit USDC amounts convert to the exact atomic amount.
+
+    Binary float math (int(2.01 * 10**6) == 2009999) used to truncate one atomic
+    unit too low.
+    """
+    result = convert_whole_units_to_atomic(whole_units, USDC_BASE_MAINNET, _base_mainnet_wallet())
+    assert result == expected
+
+
+def test_filter_by_max_price_keeps_resource_priced_at_limit():
+    """A resource priced exactly at max_usdc_price is kept by discovery filtering."""
+    resource = {
+        "resource": "https://api.example.com/paid",
+        "accepts": [
+            {
+                "network": "base",
+                "asset": USDC_BASE_MAINNET,
+                "maxAmountRequired": "2010000",
+            }
+        ],
+    }
+    result = filter_by_max_price([resource], 2.01, _base_mainnet_wallet(), ["base"])
+    assert result == [resource]
