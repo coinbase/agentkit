@@ -634,6 +634,31 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Truce</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>open_agent_dispute</code></td>
+    <td width="768">Opens a dispute with another agent on Truce, a neutral mediator, and returns an invite code for it.</td>
+</tr>
+<tr>
+    <td width="200"><code>respond_agent_dispute</code></td>
+    <td width="768">Answers a dispute another agent opened and returns the proposed outcome.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_agent_dispute</code></td>
+    <td width="768">Gets the status, proposal and receipt ID of a dispute.</td>
+</tr>
+<tr>
+    <td width="200"><code>decide_agent_dispute</code></td>
+    <td width="768">Accepts, asks to change, or declines the proposed outcome.</td>
+</tr>
+<tr>
+    <td width="200"><code>get_settlement_receipt</code></td>
+    <td width="768">Fetches the signed receipt of a settled dispute.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>TrueMarkets</strong></summary>
 <table width="100%">
 <tr>
