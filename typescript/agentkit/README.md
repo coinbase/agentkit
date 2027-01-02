@@ -609,6 +609,36 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>TxGuard</strong></summary>
+<p>Pre-sign safety checks. See the <a href="./src/action-providers/txguard/README.md">TxGuard documentation</a>.</p>
+<table width="100%">
+<tr>
+    <td width="200"><code>preflight_tx</code></td>
+    <td width="768">Simulates an unsigned transaction before signing.</td>
+</tr>
+<tr>
+    <td width="200"><code>check_token</code></td>
+    <td width="768">Screens a token for honeypots, taxes and administrative controls.</td>
+</tr>
+<tr>
+    <td width="200"><code>check_typed_data</code></td>
+    <td width="768">Screens EIP-712 typed data before signing.</td>
+</tr>
+<tr>
+    <td width="200"><code>check_address</code></td>
+    <td width="768">Screens a wallet or contract address.</td>
+</tr>
+<tr>
+    <td width="200"><code>wallet_guard</code></td>
+    <td width="768">Checks a transaction against a developer-configured policy.</td>
+</tr>
+<tr>
+    <td width="200"><code>safe_send_transaction</code></td>
+    <td width="768">Optional action that simulates an EVM transaction and sends it only if the safety check permits it.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Twitter</strong></summary>
 <table width="100%">
 <tr>
