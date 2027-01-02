@@ -11,7 +11,7 @@ export const ValidateTransactionSchema = z
       .nullable()
       .optional()
       .transform(val => val ?? "0")
-      .describe("The native asset value to send (in Wei or decimal ETH string, e.g. '0.01')"),
+      .describe("The native ETH value to send as a decimal ETH string (e.g. '0.01')"),
     data: z
       .string()
       .nullable()
@@ -27,6 +27,7 @@ export const ValidateTransactionSchema = z
       .optional()
       .describe("The agent's internal reasoning or plan for initiating this action"),
   })
+  .strip()
   .describe("Parameters for pre-flight validation of an EVM transaction before signing");
 
 /**
@@ -43,6 +44,7 @@ export const VerifyX402ChallengeSchema = z
     deadline: z.number().describe("The unix timestamp in seconds when the challenge expires"),
     tokenAddress: z.string().optional().describe("The token requested (defaults to Base USDC)"),
   })
+  .strip()
   .describe("Parameters for validating an x402 payment challenge");
 
 /**
@@ -54,6 +56,7 @@ export const ScanPromptSafetySchema = z
       .string()
       .describe("The text prompt or agent instruction to scan for jailbreaks or drain attempts"),
   })
+  .strip()
   .describe("Parameters for scanning a prompt for injection vectors and wallet drain commands");
 
 /**
@@ -61,4 +64,5 @@ export const ScanPromptSafetySchema = z
  */
 export const GetGuardPolicySchema = z
   .object({})
+  .strip()
   .describe("Retrieve current active spending ceilings, allowlists, and guardrail settings");

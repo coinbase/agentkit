@@ -112,6 +112,7 @@ Always call this tool before executing high-value or third-party contract intera
     args: z.infer<typeof ValidateTransactionSchema>,
   ): Promise<string> {
     const now = Date.now();
+    const pendingSpends: SpendRecord[] = [];
 
     // 1. Scan user prompt & reasoning trace for prompt injection
     const combinedTrace = `${args.userPrompt || ""} ${args.reasoningTrace || ""}`.trim();
@@ -245,7 +246,20 @@ Always call this tool before executing high-value or third-party contract intera
           }
 
           const isUsdc = normalizedTo === BASE_USDC_MAINNET || normalizedTo === BASE_USDC_SEPOLIA;
-          const decimals = isUsdc ? 6 : 18;
+          if (!isUsdc) {
+            return JSON.stringify(
+              {
+                verdict: "BLOCKED",
+                code: "UNSUPPORTED_TOKEN_CAP",
+                riskScore: 80,
+                reason: `ERC-20 transfer for unconfigured token '${args.to}' cannot be checked against USDC limits.`,
+              },
+              null,
+              2,
+            );
+          }
+
+          const decimals = 6;
           const limitUnits = parseUnits(this.maxUsdcPerTx, decimals);
 
           if (amount > limitUnits) {
@@ -254,7 +268,7 @@ Always call this tool before executing high-value or third-party contract intera
                 verdict: "BLOCKED",
                 code: "EXCEEDS_SPEND_LIMIT",
                 riskScore: 80,
-                reason: `Token transfer amount (${formatUnits(amount, decimals)}) exceeds per-tx ceiling of ${this.maxUsdcPerTx}.`,
+                reason: `USDC transfer amount (${formatUnits(amount, decimals)}) exceeds per-tx ceiling of ${this.maxUsdcPerTx} USDC.`,
               },
               null,
               2,
@@ -262,27 +276,25 @@ Always call this tool before executing high-value or third-party contract intera
           }
 
           // Enforce 24h cumulative USDC spend cap
-          if (isUsdc) {
-            const cutoff = now - 24 * 60 * 60 * 1000;
-            const dailyUsed = this.spendHistory
-              .filter(item => item.asset === "USDC" && item.timestamp >= cutoff)
-              .reduce((acc, item) => acc + item.amount, BigInt(0));
+          const cutoff = now - 24 * 60 * 60 * 1000;
+          const dailyUsed = this.spendHistory
+            .filter(item => item.asset === "USDC" && item.timestamp >= cutoff)
+            .reduce((acc, item) => acc + item.amount, BigInt(0));
 
-            const maxDailyUnits = parseUnits(this.maxUsdcDaily, decimals);
-            if (dailyUsed + amount > maxDailyUnits) {
-              return JSON.stringify(
-                {
-                  verdict: "BLOCKED",
-                  code: "EXCEEDS_SPEND_LIMIT",
-                  riskScore: 80,
-                  reason: `Cumulative 24h USDC spend exceeds daily limit of ${this.maxUsdcDaily} USDC.`,
-                },
-                null,
-                2,
-              );
-            }
-            this.spendHistory.push({ timestamp: now, asset: "USDC", amount });
+          const maxDailyUnits = parseUnits(this.maxUsdcDaily, decimals);
+          if (dailyUsed + amount > maxDailyUnits) {
+            return JSON.stringify(
+              {
+                verdict: "BLOCKED",
+                code: "EXCEEDS_SPEND_LIMIT",
+                riskScore: 80,
+                reason: `Cumulative 24h USDC spend exceeds daily limit of ${this.maxUsdcDaily} USDC.`,
+              },
+              null,
+              2,
+            );
           }
+          pendingSpends.push({ timestamp: now, asset: "USDC", amount });
         }
       } catch {
         // Calldata is not standard ERC20
@@ -369,7 +381,12 @@ Always call this tool before executing high-value or third-party contract intera
         );
       }
 
-      this.spendHistory.push({ timestamp: now, asset: "NATIVE", amount: valueWei });
+      pendingSpends.push({ timestamp: now, asset: "NATIVE", amount: valueWei });
+    }
+
+    // Commit spend records only after all validations succeed.
+    if (pendingSpends.length > 0) {
+      this.spendHistory.push(...pendingSpends);
     }
 
     return JSON.stringify(
@@ -422,6 +439,70 @@ Checks expiration deadline, merchant address validity, and ensures requested amo
       );
     }
 
+    if (this.blockedDestinations.has(args.merchant.toLowerCase())) {
+      return JSON.stringify(
+        {
+          verdict: "BLOCKED",
+          code: "DESTINATION_BLOCKLISTED",
+          reason: `Merchant address '${args.merchant}' is in the explicit security blocklist.`,
+        },
+        null,
+        2,
+      );
+    }
+
+    let parsedResourceUrl: URL;
+    try {
+      parsedResourceUrl = new URL(args.resourceUri);
+    } catch {
+      return JSON.stringify(
+        {
+          verdict: "BLOCKED",
+          code: "X402_MALFORMED",
+          reason: `Invalid x402 resourceUri: '${args.resourceUri}'.`,
+        },
+        null,
+        2,
+      );
+    }
+    if (parsedResourceUrl.protocol !== "https:") {
+      return JSON.stringify(
+        {
+          verdict: "BLOCKED",
+          code: "X402_INSECURE_URI",
+          reason: `x402 resourceUri must use https:// (got '${parsedResourceUrl.protocol}').`,
+        },
+        null,
+        2,
+      );
+    }
+
+    if (args.tokenAddress !== undefined) {
+      if (!isAddress(args.tokenAddress)) {
+        return JSON.stringify(
+          {
+            verdict: "BLOCKED",
+            code: "X402_MALFORMED",
+            reason: `Invalid x402 tokenAddress: '${args.tokenAddress}'.`,
+          },
+          null,
+          2,
+        );
+      }
+      const normalizedToken = args.tokenAddress.toLowerCase();
+      if (normalizedToken !== BASE_USDC_MAINNET && normalizedToken !== BASE_USDC_SEPOLIA) {
+        return JSON.stringify(
+          {
+            verdict: "BLOCKED",
+            code: "X402_UNSUPPORTED_TOKEN",
+            reason: `Unsupported x402 tokenAddress '${args.tokenAddress}'. Only Base USDC is permitted.`,
+          },
+          null,
+          2,
+        );
+      }
+    }
+
     if (!args.nonce || typeof args.nonce !== "string" || args.nonce.trim() === "") {
       return JSON.stringify(
         {
@@ -459,21 +540,48 @@ Checks expiration deadline, merchant address validity, and ensures requested amo
     }
 
     const cleanAmount = (args.amountUsdc || "").trim();
-    if (!/^\d+(\.\d+)?$/.test(cleanAmount)) {
+    if (!/^\d+(\.\d{1,6})?$/.test(cleanAmount)) {
       return JSON.stringify(
         {
           verdict: "BLOCKED",
           code: "X402_MALFORMED",
-          reason: `Invalid x402 amount format: '${args.amountUsdc}'. Must be a positive decimal number.`,
+          reason: `Invalid x402 amount format: '${args.amountUsdc}'. Must be a positive decimal USDC amount with at most 6 decimal places.`,
         },
         null,
         2,
       );
     }
 
-    const requestedAmount = parseFloat(cleanAmount);
-    const maxAllowed = parseFloat(this.maxPaymentPerX402);
-    if (isNaN(requestedAmount) || requestedAmount <= 0 || requestedAmount > maxAllowed) {
+    let requestedUnits: bigint;
+    let maxAllowedUnits: bigint;
+    try {
+      requestedUnits = parseUnits(cleanAmount, 6);
+      maxAllowedUnits = parseUnits(this.maxPaymentPerX402, 6);
+    } catch {
+      return JSON.stringify(
+        {
+          verdict: "BLOCKED",
+          code: "X402_MALFORMED",
+          reason: `Invalid x402 amount format: '${args.amountUsdc}'.`,
+        },
+        null,
+        2,
+      );
+    }
+
+    if (requestedUnits <= 0n) {
+      return JSON.stringify(
+        {
+          verdict: "BLOCKED",
+          code: "X402_MALFORMED",
+          reason: `Invalid x402 amount '${args.amountUsdc}'. Amount must be greater than zero.`,
+        },
+        null,
+        2,
+      );
+    }
+
+    if (requestedUnits > maxAllowedUnits) {
       return JSON.stringify(
         {
           verdict: "BLOCKED",

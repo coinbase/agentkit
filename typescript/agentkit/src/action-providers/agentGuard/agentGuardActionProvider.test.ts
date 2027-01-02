@@ -193,6 +193,51 @@ describe("AgentGuardActionProvider", () => {
       expect(parsed.verdict).toBe("BLOCKED");
       expect(parsed.code).toBe("EXCEEDS_SPEND_LIMIT");
     });
+
+    it("should not record USDC spend when native value validation blocks the transaction", async () => {
+      const freshProvider = agentGuardActionProvider({
+        maxNativePerTx: "0.05",
+        maxUsdcPerTx: "50.0",
+        maxUsdcDaily: "50.0",
+      });
+      const abi = parseAbi(["function transfer(address to, uint256 amount) returns (bool)"]);
+      const calldata = encodeFunctionData({
+        abi,
+        functionName: "transfer",
+        args: ["0x742d35Cc6634C0532925a3b844Bc454e4438f44e", BigInt(40_000_000)], // 40 USDC
+      });
+
+      const blocked = await freshProvider.validateTransaction(mockWallet, {
+        to: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        value: "0.1", // exceeds 0.05 ETH per-tx limit
+        data: calldata,
+      });
+      expect(JSON.parse(blocked).verdict).toBe("BLOCKED");
+
+      // Subsequent 40 USDC transfer with valid native value must still succeed
+      const approved = await freshProvider.validateTransaction(mockWallet, {
+        to: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        value: "0",
+        data: calldata,
+      });
+      expect(JSON.parse(approved).verdict).toBe("APPROVED");
+    });
+
+    it("should block ERC-20 transfers for unconfigured non-USDC tokens", async () => {
+      const abi = parseAbi(["function transfer(address to, uint256 amount) returns (bool)"]);
+      const calldata = encodeFunctionData({
+        abi,
+        functionName: "transfer",
+        args: ["0x742d35Cc6634C0532925a3b844Bc454e4438f44e", BigInt(1000)],
+      });
+
+      const response = await provider.validateTransaction(mockWallet, {
+        to: "0x1111111111111111111111111111111111111111",
+        value: "0",
+        data: calldata,
+      });
+      expect(JSON.parse(response).code).toBe("UNSUPPORTED_TOKEN_CAP");
+    });
   });
 
   describe("verify_x402_challenge", () => {
@@ -286,6 +331,49 @@ describe("AgentGuardActionProvider", () => {
       const parsed = JSON.parse(response);
       expect(parsed.verdict).toBe("BLOCKED");
       expect(parsed.code).toBe("X402_EXCEEDS_CAP");
+    });
+
+    it("should enforce exact bigint precision at x402 USDC cap boundary", async () => {
+      const futureDeadline = Math.floor(Date.now() / 1000) + 3600;
+      const overByOneUnit = await provider.verifyX402Challenge(mockWallet, {
+        merchant: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
+        amountUsdc: "5.000001", // 1 micro-USDC over 5.0 cap
+        resourceUri: "https://api.example.com/v1/feed",
+        nonce: "test_nonce_precision",
+        deadline: futureDeadline,
+      });
+      expect(JSON.parse(overByOneUnit).code).toBe("X402_EXCEEDS_CAP");
+    });
+
+    it("should block x402 challenges with blocklisted merchant, non-HTTPS URI, or non-Base-USDC token", async () => {
+      const futureDeadline = Math.floor(Date.now() / 1000) + 3600;
+      const blockedMerchant = await provider.verifyX402Challenge(mockWallet, {
+        merchant: "0x000000000000000000000000000000000000dead",
+        amountUsdc: "1.00",
+        resourceUri: "https://api.example.com/v1/feed",
+        nonce: "test_nonce_blocked_merchant",
+        deadline: futureDeadline,
+      });
+      expect(JSON.parse(blockedMerchant).code).toBe("DESTINATION_BLOCKLISTED");
+
+      const insecureUri = await provider.verifyX402Challenge(mockWallet, {
+        merchant: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
+        amountUsdc: "1.00",
+        resourceUri: "http://api.example.com/v1/feed",
+        nonce: "test_nonce_http",
+        deadline: futureDeadline,
+      });
+      expect(JSON.parse(insecureUri).code).toBe("X402_INSECURE_URI");
+
+      const wrongToken = await provider.verifyX402Challenge(mockWallet, {
+        merchant: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
+        amountUsdc: "1.00",
+        resourceUri: "https://api.example.com/v1/feed",
+        nonce: "test_nonce_wrong_token",
+        deadline: futureDeadline,
+        tokenAddress: "0x1111111111111111111111111111111111111111",
+      });
+      expect(JSON.parse(wrongToken).code).toBe("X402_UNSUPPORTED_TOKEN");
     });
   });
 

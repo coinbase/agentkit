@@ -4,6 +4,7 @@ export * from "./actionProvider";
 export * from "./customActionProvider";
 
 export * from "./across";
+export * from "./agentGuard";
 export * from "./alchemy";
 export * from "./baseAccount";
 export * from "./basename";
@@ -41,4 +42,3 @@ export * from "./zerion";
 export * from "./zerodev";
 export * from "./zeroX";
 export * from "./zora";
-export * from "./agentGuard";
