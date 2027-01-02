@@ -862,5 +862,6 @@ def _parse_units(value: float, decimals: int) -> str:
         Atomic units as string
 
     """
-    multiplier = 10**decimals
-    return str(int(value * multiplier))
+    # Go through str() so binary float error does not truncate the result
+    # (int(2.01 * 10**6) == 2009999).
+    return str(int(Decimal(str(value)) * (10**decimals)))
