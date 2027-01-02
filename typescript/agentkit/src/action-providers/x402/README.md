@@ -50,6 +50,21 @@ const provider = x402ActionProvider(config);
 - **Payment Limits**: Enforces maximum payment amount per request (default: 1.0 USDC)
 - **Dynamic Registration Control**: Optional runtime service registration via agent
 
+### Adding a discovery source
+
+A name in `registeredFacilitators` works as a source for `discover_x402_services` and shows up in `list_registered_facilitators`. The URL has to serve `GET /discovery/resources`. The source is only read for the list of services. A payment still goes through the facilitator that the service names in its own 402 response.
+
+For example, [vet402](https://vet402.com) buys from x402 services and lists the ones it does not rate as BLOCK:
+
+```typescript
+const provider = x402ActionProvider({
+  registeredFacilitators: { vet402: "https://vet402.com" },
+});
+
+// The agent can now call
+// discover_x402_services({ facilitator: "vet402", keyword: "weather" })
+```
+
 ## Actions
 
 ### Service Management Actions
@@ -135,12 +150,11 @@ Lists all facilitators available for service discovery (known defaults + custom)
   "facilitators": [
     { "name": "cdp", "url": "https://...", "type": "known" },
     { "name": "payai", "url": "https://...", "type": "known" },
-    { "name": "vet402", "url": "https://...", "type": "known" },
     { "name": "myFacilitator", "url": "https://...", "type": "custom" }
   ],
-  "knownCount": 3,
+  "knownCount": 2,
   "customCount": 1,
-  "totalCount": 4
+  "totalCount": 3
 }
 ```
 
@@ -219,7 +233,7 @@ Fetches all available services from the x402 Bazaar with full pagination support
 
 ```typescript
 {
-  facilitator: "cdp",             // Optional: 'cdp', 'payai', 'vet402', or registered custom facilitator name
+  facilitator: "cdp",             // Optional: 'cdp', 'payai', or registered custom facilitator name
                                    // Default: "cdp"
   maxUsdcPrice: 0.1,              // Optional: filter by max price in USDC (default: 1.0)
   keyword: "weather",             // Optional: filter by description/URL keyword

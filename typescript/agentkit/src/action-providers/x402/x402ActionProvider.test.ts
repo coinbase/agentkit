@@ -1,3 +1,4 @@
+import { KNOWN_FACILITATORS } from "./constants";
 import { X402ActionProvider } from "./x402ActionProvider";
 import { EvmWalletProvider } from "../../wallet-providers";
 import { Network } from "../../network";
@@ -412,6 +413,28 @@ describe("X402ActionProvider", () => {
       expect(parsed.services[0].url).toBe("https://example.com/service1");
     });
 
+    it("should query the discovery endpoint of a registered facilitator", async () => {
+      mockValidateFacilitator.mockImplementation(
+        jest.requireActual<typeof utils>("./utils").validateFacilitator,
+      );
+      mockFetchAllDiscoveryResources.mockResolvedValue([]);
+      const customProvider = new X402ActionProvider({
+        registeredFacilitators: { mySource: "https://source.example.com" },
+      });
+
+      await customProvider.discoverX402Services(makeMockWalletProvider("base-sepolia"), {
+        facilitator: "mySource",
+        maxUsdcPrice: 1.0,
+        x402Versions: [1, 2],
+        keyword: null,
+      });
+
+      expect(mockFetchAllDiscoveryResources).toHaveBeenCalledTimes(1);
+      expect(mockFetchAllDiscoveryResources).toHaveBeenCalledWith(
+        "https://source.example.com/discovery/resources",
+      );
+    });
+
     it("should handle errors from discovery", async () => {
       mockFetchAllDiscoveryResources.mockRejectedValue(new Error("boom"));
 
@@ -485,6 +508,37 @@ describe("X402ActionProvider", () => {
       });
     });
   };
+
+  describe("listRegisteredFacilitators", () => {
+    it("should list only the known facilitators by default", async () => {
+      const result = JSON.parse(
+        await provider.listRegisteredFacilitators(makeMockWalletProvider("base-sepolia"), {}),
+      );
+
+      expect(result.customCount).toBe(0);
+      expect(result.facilitators.map((f: { name: string }) => f.name)).toEqual(
+        Object.keys(KNOWN_FACILITATORS),
+      );
+    });
+
+    it("should list registered facilitators as custom", async () => {
+      const customProvider = new X402ActionProvider({
+        registeredFacilitators: { mySource: "https://source.example.com" },
+      });
+
+      const result = JSON.parse(
+        await customProvider.listRegisteredFacilitators(makeMockWalletProvider("base-sepolia"), {}),
+      );
+
+      expect(result.customCount).toBe(1);
+      expect(result.totalCount).toBe(result.knownCount + 1);
+      expect(result.facilitators).toContainEqual({
+        name: "mySource",
+        url: "https://source.example.com",
+        type: "custom",
+      });
+    });
+  });
 
   describe("retryWithX402", () => {
     it.each(settlementCases)("$name", async ({ status, proof, message }) => {

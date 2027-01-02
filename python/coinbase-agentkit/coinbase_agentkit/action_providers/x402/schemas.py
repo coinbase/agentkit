@@ -54,7 +54,7 @@ class ListX402ServicesSchema(BaseModel):
 
     facilitator: str = Field(
         default=DEFAULT_FACILITATOR,
-        description="Facilitator to query: 'cdp' (Coinbase CDP), 'payai' (PayAI), 'vet402' (vet402, discovery only) or a registered custom facilitator name.",
+        description="Facilitator to query: 'cdp' (Coinbase CDP), 'payai' (PayAI) or a registered custom facilitator name.",
     )
     max_usdc_price: float = Field(
         default=1.0,

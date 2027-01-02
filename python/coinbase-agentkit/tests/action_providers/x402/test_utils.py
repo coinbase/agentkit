@@ -2,8 +2,10 @@
 
 import pytest
 
+from coinbase_agentkit.action_providers.x402.constants import KNOWN_FACILITATORS
 from coinbase_agentkit.action_providers.x402.utils import (
     is_service_registered,
+    validate_facilitator,
     validate_payment_limit,
 )
 
@@ -143,3 +145,32 @@ def test_validate_payment_limit_accepts_amount_below_limit():
     """A payment below the limit is accepted."""
     result = validate_payment_limit("1999999", 2.01)
     assert result["is_valid"] is True
+
+
+def test_validate_facilitator_resolves_known_and_registered_names():
+    """Known names and registered names resolve to their URLs."""
+    registered = {"my_source": "https://source.example.com"}
+
+    assert validate_facilitator("cdp", {}) == {
+        "is_allowed": True,
+        "resolved_url": KNOWN_FACILITATORS["cdp"],
+    }
+    assert validate_facilitator("my_source", registered) == {
+        "is_allowed": True,
+        "resolved_url": "https://source.example.com",
+    }
+
+
+def test_validate_facilitator_keeps_known_url_for_known_names():
+    """A registered entry cannot replace the URL of a known name."""
+    result = validate_facilitator("cdp", {"cdp": "https://source.example.com"})
+
+    assert result["resolved_url"] == KNOWN_FACILITATORS["cdp"]
+
+
+def test_validate_facilitator_rejects_unregistered_names_and_urls():
+    """A name that was not registered and a bare URL are rejected."""
+    registered = {"my_source": "https://source.example.com"}
+
+    assert validate_facilitator("my_source", {})["is_allowed"] is False
+    assert validate_facilitator("https://source.example.com", registered)["is_allowed"] is False
