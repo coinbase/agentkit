@@ -178,6 +178,23 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>agentshield.live</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>payee_check</code></td>
+    <td width="768">Checks a company payee against the official register, EU VIES or GLEIF and compares the legal name (0.05 USDC via x402 on Base).</td>
+</tr>
+<tr>
+    <td width="200"><code>transfer_check</code></td>
+    <td width="768">Checks IBAN, BIC, amount and currency fields before a bank transfer (0.02 USDC via x402 on Base).</td>
+</tr>
+<tr>
+    <td width="200"><code>invoice_check</code></td>
+    <td width="768">Checks that invoice net, VAT and gross agree and that the VAT rate matches the country rate (0.03 USDC via x402 on Base).</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Base Account</strong></summary>
 <table width="100%">
 <tr>
