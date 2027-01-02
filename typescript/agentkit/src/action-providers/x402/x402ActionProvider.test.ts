@@ -1,8 +1,9 @@
 import { X402ActionProvider } from "./x402ActionProvider";
-import { EvmWalletProvider } from "../../wallet-providers";
+import { EvmWalletProvider, SvmWalletProvider } from "../../wallet-providers";
 import { Network } from "../../network";
 import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
+import { UptoEvmScheme } from "@x402/evm/upto/client";
 import { registerExactSvmScheme } from "@x402/svm/exact/client";
 
 import * as utils from "./utils";
@@ -11,6 +12,7 @@ import * as utils from "./utils";
 jest.mock("@x402/fetch");
 jest.mock("@x402/evm");
 jest.mock("@x402/evm/exact/client");
+jest.mock("@x402/evm/upto/client");
 jest.mock("@x402/svm/exact/client");
 jest.mock("./utils");
 
@@ -21,6 +23,7 @@ const mockNoRedirectFetch = jest.fn();
 
 // Mock x402 client
 const mockX402Client = {
+  register: jest.fn().mockReturnThis(),
   registerScheme: jest.fn(),
   setSpendControls: jest.fn(),
   registerPolicy: jest.fn(),
@@ -89,6 +92,13 @@ const makeMockWalletProvider = (networkId: string) => {
   return mockProvider as EvmWalletProvider;
 };
 
+const makeMockSvmWalletProvider = (networkId: string) => {
+  const mockProvider = Object.create(SvmWalletProvider.prototype);
+  mockProvider.toSigner = jest.fn().mockResolvedValue("mock-svm-signer");
+  mockProvider.getNetwork = jest.fn().mockReturnValue({ protocolFamily: "svm", networkId });
+  return mockProvider as SvmWalletProvider;
+};
+
 // Sample responses based on real examples
 const MOCK_PAY_TO = "0x209693Bc6afc0C5328bA36FaF03C514EF312287C";
 const MOCK_PAYMENT_INFO_RESPONSE = {
@@ -151,6 +161,7 @@ describe("X402ActionProvider", () => {
       ],
     });
     jest.clearAllMocks();
+    mockX402Client.register.mockReturnThis();
 
     // Setup default mock behaviors
     mockGetX402Networks.mockImplementation(network => [network.networkId]);
@@ -1053,6 +1064,489 @@ describe("X402ActionProvider", () => {
 
       const parsedResult = JSON.parse(result);
       expect(parsedResult.error).toBe(true);
+    });
+  });
+
+  describe("upto scheme support", () => {
+    const MOCK_USDC_ASSET = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+    const WRONG_ASSET = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+    const SOLANA_USDC_ASSET = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU";
+    let uptoProvider: X402ActionProvider;
+
+    beforeEach(() => {
+      uptoProvider = new X402ActionProvider({
+        registeredServices: ["https://api.example.com"],
+        allowUptoScheme: true,
+      });
+    });
+
+    it("disables upto registration, policy selection, 402 response, and retry by default", async () => {
+      mockGetX402Networks.mockReturnValue(["base-sepolia"]);
+      mockFilterUsdcPaymentOptions.mockReturnValue([]);
+      mockFetch.mockResolvedValue(
+        createMockResponse({
+          status: 402,
+          data: {
+            x402Version: 2,
+            accepts: [
+              {
+                scheme: "upto",
+                network: "base-sepolia",
+                asset: MOCK_USDC_ASSET,
+                amount: "100000",
+                payTo: MOCK_PAY_TO,
+              },
+            ],
+          },
+          headers: { "content-type": "application/json" },
+        }),
+      );
+
+      const makeResult = JSON.parse(
+        await provider.makeHttpRequest(makeMockWalletProvider("base-sepolia"), {
+          url: "https://api.example.com/route",
+          method: "GET",
+          headers: null,
+          queryParams: null,
+          body: null,
+        }),
+      );
+      expect(makeResult.error).toBe(true);
+      expect(makeResult.message).toBe("Upto payment scheme is disabled");
+      expect(mockFilterUsdcPaymentOptions).toHaveBeenCalledWith(
+        expect.any(Array),
+        expect.anything(),
+        false,
+      );
+
+      const retryResult = JSON.parse(
+        await provider.retryWithX402(makeMockWalletProvider("base-sepolia"), {
+          url: "https://api.example.com/route",
+          method: "GET",
+          headers: null,
+          queryParams: null,
+          body: null,
+          selectedPaymentOption: {
+            scheme: "upto",
+            network: "base-sepolia",
+            maxAmountRequired: null,
+            asset: MOCK_USDC_ASSET,
+            amount: "100000",
+            price: null,
+            payTo: MOCK_PAY_TO,
+          },
+        }),
+      );
+      expect(retryResult.error).toBe(true);
+      expect(retryResult.message).toBe("Upto payment scheme is disabled");
+      expect(mockFetchWithPayment).not.toHaveBeenCalled();
+
+      mockFetchWithPayment.mockResolvedValue(
+        createMockResponse({
+          status: 200,
+          data: { ok: true },
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      await provider.makeHttpRequestWithX402(makeMockWalletProvider("base-sepolia"), {
+        url: "https://api.example.com/route",
+        method: "GET",
+        headers: null,
+        queryParams: null,
+        body: null,
+      });
+
+      expect(mockX402Client.register).not.toHaveBeenCalled();
+      const paymentPolicy = mockX402Client.registerPolicy.mock.calls[0][0];
+      const uptoReq = {
+        scheme: "upto",
+        network: "base-sepolia",
+        asset: MOCK_USDC_ASSET,
+        amount: "100000",
+        payTo: MOCK_PAY_TO,
+      };
+      const exactReq = { ...uptoReq, scheme: "exact" };
+      expect(paymentPolicy(2, [uptoReq, exactReq])).toEqual([exactReq]);
+    });
+
+    it("registers UptoEvmScheme for EVM wallets when allowUptoScheme is true or env var is 'true'", async () => {
+      mockFetchWithPayment.mockResolvedValue(
+        createMockResponse({
+          status: 200,
+          data: { ok: true },
+          headers: { "content-type": "application/json" },
+        }),
+      );
+
+      await uptoProvider.makeHttpRequestWithX402(makeMockWalletProvider("base-sepolia"), {
+        url: "https://api.example.com/route",
+        method: "GET",
+        headers: null,
+        queryParams: null,
+        body: null,
+      });
+      expect(mockX402Client.register).toHaveBeenCalledWith("eip155:*", expect.any(UptoEvmScheme));
+
+      jest.clearAllMocks();
+      mockX402Client.register.mockReturnThis();
+      mockGetX402Networks.mockImplementation(network => [network.networkId]);
+      mockBuildUrlWithParams.mockImplementation(url => url);
+      mockIsUrlAllowed.mockReturnValue(true);
+      mockFetchWithPayment.mockResolvedValue(
+        createMockResponse({
+          status: 200,
+          data: { ok: true },
+          headers: { "content-type": "application/json" },
+        }),
+      );
+
+      const previousEnv = process.env.X402_ALLOW_UPTO_SCHEME;
+      process.env.X402_ALLOW_UPTO_SCHEME = "true";
+      try {
+        const envProvider = new X402ActionProvider({
+          registeredServices: ["https://api.example.com"],
+        });
+        await envProvider.makeHttpRequestWithX402(makeMockWalletProvider("base-sepolia"), {
+          url: "https://api.example.com/route",
+          method: "GET",
+          headers: null,
+          queryParams: null,
+          body: null,
+        });
+        expect(mockX402Client.register).toHaveBeenCalledWith("eip155:*", expect.any(UptoEvmScheme));
+      } finally {
+        if (previousEnv === undefined) {
+          delete process.env.X402_ALLOW_UPTO_SCHEME;
+        } else {
+          process.env.X402_ALLOW_UPTO_SCHEME = previousEnv;
+        }
+      }
+    });
+
+    it("passes scheme='upto' to formatPaymentOption on 402 responses when enabled", async () => {
+      mockGetX402Networks.mockReturnValue(["base-sepolia"]);
+      mockFormatPaymentOption.mockResolvedValue("up to 0.1 USDC on base-sepolia");
+      mockFetch.mockResolvedValue(
+        createMockResponse({
+          status: 402,
+          data: {
+            x402Version: 2,
+            accepts: [
+              {
+                scheme: "upto",
+                network: "base-sepolia",
+                asset: MOCK_USDC_ASSET,
+                amount: "100000",
+                payTo: MOCK_PAY_TO,
+              },
+            ],
+          },
+          headers: { "content-type": "application/json" },
+        }),
+      );
+
+      const result = await uptoProvider.makeHttpRequest(makeMockWalletProvider("base-sepolia"), {
+        url: "https://api.example.com/route",
+        method: "GET",
+        headers: null,
+        queryParams: null,
+        body: null,
+      });
+
+      const parsed = JSON.parse(result);
+      expect(parsed.status).toBe("error_402_payment_required");
+      expect(mockFormatPaymentOption).toHaveBeenCalledWith(
+        {
+          asset: MOCK_USDC_ASSET,
+          maxAmountRequired: "100000",
+          network: "base-sepolia",
+          scheme: "upto",
+        },
+        expect.anything(),
+      );
+      expect(parsed.nextSteps[1]).toContain("up to 0.1 USDC on base-sepolia");
+    });
+
+    it("succeeds on retryWithX402 with a valid Permit2 upto authorization and records ceiling", async () => {
+      mockGetX402Networks.mockReturnValue(["base-sepolia"]);
+      mockFetchWithPayment.mockImplementation(async () => {
+        const afterHook = mockX402Client.onAfterPaymentCreation.mock.calls[0]?.[0];
+        if (afterHook) {
+          await afterHook({
+            paymentRequired: { x402Version: 2, accepts: [] },
+            selectedRequirements: {
+              scheme: "upto",
+              network: "base-sepolia",
+              asset: MOCK_USDC_ASSET,
+              amount: "100000",
+              payTo: MOCK_PAY_TO,
+            },
+            paymentPayload: {
+              x402Version: 2,
+              payload: {
+                signature: "0xdeadbeef",
+                permit2Authorization: {
+                  permitted: {
+                    token: MOCK_USDC_ASSET.toLowerCase(),
+                    amount: "100000",
+                  },
+                  witness: {
+                    to: MOCK_PAY_TO.toLowerCase(),
+                  },
+                },
+              },
+            },
+          });
+        }
+        return createMockResponse({
+          status: 200,
+          data: { route: "ok" },
+          headers: { "content-type": "application/json" },
+        });
+      });
+
+      const result = await uptoProvider.retryWithX402(makeMockWalletProvider("base-sepolia"), {
+        url: "https://api.example.com/route",
+        method: "GET",
+        headers: null,
+        queryParams: null,
+        body: null,
+        selectedPaymentOption: {
+          scheme: "upto",
+          network: "base-sepolia",
+          maxAmountRequired: null,
+          asset: MOCK_USDC_ASSET,
+          amount: "100000",
+          price: null,
+          payTo: MOCK_PAY_TO,
+        },
+      });
+
+      const parsed = JSON.parse(result);
+      expect(parsed.status).toBe("success");
+      expect(parsed.details.paymentUsed).toEqual({
+        network: "base-sepolia",
+        asset: MOCK_USDC_ASSET,
+        amount: "100000",
+      });
+    });
+
+    it.each([
+      {
+        label: "amount mismatch",
+        permit2Authorization: {
+          permitted: { token: MOCK_USDC_ASSET, amount: "200000" },
+          witness: { to: MOCK_PAY_TO },
+        },
+      },
+      {
+        label: "token mismatch",
+        permit2Authorization: {
+          permitted: { token: WRONG_ASSET, amount: "100000" },
+          witness: { to: MOCK_PAY_TO },
+        },
+      },
+      {
+        label: "recipient mismatch",
+        permit2Authorization: {
+          permitted: { token: MOCK_USDC_ASSET, amount: "100000" },
+          witness: { to: WRONG_ASSET },
+        },
+      },
+      {
+        label: "missing permitted amount",
+        permit2Authorization: {
+          permitted: { token: MOCK_USDC_ASSET },
+          witness: { to: MOCK_PAY_TO },
+        },
+      },
+      {
+        label: "missing permitted token",
+        permit2Authorization: {
+          permitted: { amount: "100000" },
+          witness: { to: MOCK_PAY_TO },
+        },
+      },
+      {
+        label: "missing witness recipient",
+        permit2Authorization: {
+          permitted: { token: MOCK_USDC_ASSET, amount: "100000" },
+          witness: {},
+        },
+      },
+    ])(
+      "aborts retryWithX402 on Permit2 %s without sending paid request",
+      async ({ permit2Authorization }) => {
+        mockGetX402Networks.mockReturnValue(["base-sepolia"]);
+        let paymentRequestSent = false;
+        mockFetchWithPayment.mockImplementation(async () => {
+          const afterHook = mockX402Client.onAfterPaymentCreation.mock.calls[0]?.[0];
+          if (afterHook) {
+            await afterHook({
+              paymentRequired: { x402Version: 2, accepts: [] },
+              selectedRequirements: {
+                scheme: "upto",
+                network: "base-sepolia",
+                asset: MOCK_USDC_ASSET,
+                amount: "100000",
+                payTo: MOCK_PAY_TO,
+              },
+              paymentPayload: {
+                x402Version: 2,
+                payload: { permit2Authorization },
+              },
+            });
+          }
+          paymentRequestSent = true;
+          return createMockResponse({
+            status: 200,
+            data: { route: "ok" },
+            headers: { "content-type": "application/json" },
+          });
+        });
+
+        const result = await uptoProvider.retryWithX402(makeMockWalletProvider("base-sepolia"), {
+          url: "https://api.example.com/route",
+          method: "GET",
+          headers: null,
+          queryParams: null,
+          body: null,
+          selectedPaymentOption: {
+            scheme: "upto",
+            network: "base-sepolia",
+            maxAmountRequired: null,
+            asset: MOCK_USDC_ASSET,
+            amount: "100000",
+            price: null,
+            payTo: MOCK_PAY_TO,
+          },
+        });
+
+        const parsed = JSON.parse(result);
+        expect(parsed.error).toBe(true);
+        expect(parsed.message).toBe("Payment authorization mismatch");
+        expect(paymentRequestSent).toBe(false);
+      },
+    );
+
+    it("blocks upto discovery, 402 selection, retry, and policy on SVM wallets even when allowUptoScheme is true", async () => {
+      const svmWallet = makeMockSvmWalletProvider("solana-devnet");
+      mockGetX402Networks.mockReturnValue(["solana-devnet"]);
+
+      mockFetchAllDiscoveryResources.mockResolvedValue([
+        { resource: "https://api.example.com/route" },
+      ]);
+      mockFilterByNetwork.mockImplementation(resources => resources);
+      mockFilterByDescription.mockImplementation(resources => resources);
+      mockFilterByX402Version.mockImplementation(resources => resources);
+      mockFilterByMaxPrice.mockResolvedValue([]);
+      mockFormatSimplifiedResources.mockResolvedValue([]);
+
+      await uptoProvider.discoverX402Services(svmWallet, {
+        facilitator: "cdp",
+        maxUsdcPrice: 1.0,
+        x402Versions: [1, 2],
+        keyword: null,
+      });
+      expect(mockFilterByMaxPrice).toHaveBeenCalledWith(
+        expect.any(Array),
+        1.0,
+        svmWallet,
+        ["solana-devnet"],
+        false,
+      );
+      expect(mockFormatSimplifiedResources).toHaveBeenCalledWith(
+        expect.any(Array),
+        ["solana-devnet"],
+        svmWallet,
+        false,
+      );
+
+      mockFilterUsdcPaymentOptions.mockReturnValue([]);
+      mockFetch.mockResolvedValue(
+        createMockResponse({
+          status: 402,
+          data: {
+            x402Version: 2,
+            accepts: [
+              {
+                scheme: "upto",
+                network: "solana-devnet",
+                asset: SOLANA_USDC_ASSET,
+                amount: "100000",
+                payTo: "11111111111111111111111111111111",
+              },
+            ],
+          },
+          headers: { "content-type": "application/json" },
+        }),
+      );
+
+      const makeResult = JSON.parse(
+        await uptoProvider.makeHttpRequest(svmWallet, {
+          url: "https://api.example.com/route",
+          method: "GET",
+          headers: null,
+          queryParams: null,
+          body: null,
+        }),
+      );
+      expect(makeResult.error).toBe(true);
+      expect(makeResult.message).toBe("Upto payment scheme is not supported for this wallet");
+      expect(mockFilterUsdcPaymentOptions).toHaveBeenCalledWith(
+        expect.any(Array),
+        svmWallet,
+        false,
+      );
+
+      const retryResult = JSON.parse(
+        await uptoProvider.retryWithX402(svmWallet, {
+          url: "https://api.example.com/route",
+          method: "GET",
+          headers: null,
+          queryParams: null,
+          body: null,
+          selectedPaymentOption: {
+            scheme: "upto",
+            network: "solana-devnet",
+            maxAmountRequired: null,
+            asset: SOLANA_USDC_ASSET,
+            amount: "100000",
+            price: null,
+            payTo: "11111111111111111111111111111111",
+          },
+        }),
+      );
+      expect(retryResult.error).toBe(true);
+      expect(retryResult.message).toBe("Upto payment scheme is not supported for this wallet");
+      expect(mockFetchWithPayment).not.toHaveBeenCalled();
+
+      mockFetchWithPayment.mockResolvedValue(
+        createMockResponse({
+          status: 200,
+          data: { ok: true },
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      await uptoProvider.makeHttpRequestWithX402(svmWallet, {
+        url: "https://api.example.com/route",
+        method: "GET",
+        headers: null,
+        queryParams: null,
+        body: null,
+      });
+
+      expect(mockX402Client.register).not.toHaveBeenCalled();
+      const paymentPolicy = mockX402Client.registerPolicy.mock.calls[0][0];
+      const uptoReq = {
+        scheme: "upto",
+        network: "solana-devnet",
+        asset: SOLANA_USDC_ASSET,
+        amount: "100000",
+        payTo: "11111111111111111111111111111111",
+      };
+      const exactReq = { ...uptoReq, scheme: "exact" };
+      expect(paymentPolicy(2, [uptoReq, exactReq])).toEqual([exactReq]);
     });
   });
 });

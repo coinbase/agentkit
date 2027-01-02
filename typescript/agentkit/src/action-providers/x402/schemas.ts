@@ -8,7 +8,6 @@ export const EmptySchema = z.object({}).describe("No parameters required");
 
 /**
  * Configuration options for X402ActionProvider.
- 
  */
 export interface X402Config {
   /** Service URLs the agent can call. Only these services will be allowed for HTTP requests. */
@@ -32,6 +31,12 @@ export interface X402Config {
    * Default: 1.0 (or X402_MAX_PAYMENT_USDC env var)
    */
   maxPaymentUsdc?: number;
+
+  /**
+   * Allow signing `upto` scheme payment authorizations (Permit2 spending ceiling) alongside `exact` on EVM wallets.
+   * Default: false (or X402_ALLOW_UPTO_SCHEME="true" env var)
+   */
+  allowUptoScheme?: boolean;
 }
 
 /**
@@ -116,7 +121,7 @@ export const HttpRequestSchema = z
 // Payment option schema that supports both v1 and v2 formats
 const PaymentOptionSchema = z
   .object({
-    scheme: z.string().describe("Payment scheme (e.g., 'exact')"),
+    scheme: z.string().describe("Payment scheme (e.g., 'exact' or 'upto')"),
     network: z
       .string()
       .describe("Network identifier (v1: 'base-sepolia' or v2 CAIP-2: 'eip155:84532')"),

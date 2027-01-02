@@ -269,12 +269,24 @@ export function filterByKeyword(
 }
 
 /**
+ * Returns whether `upto` scheme options are allowed for the given wallet provider.
+ *
+ * @param walletProvider - Wallet provider to check
+ * @param allowUptoScheme - Whether upto payment options are enabled
+ * @returns True if upto is enabled and the wallet is an EVM wallet
+ */
+function isUptoAllowedForWallet(walletProvider: WalletProvider, allowUptoScheme: boolean): boolean {
+  return allowUptoScheme && walletProvider instanceof EvmWalletProvider;
+}
+
+/**
  * Filters resources by maximum USDC price.
  *
  * @param resources - Array of discovery resources
  * @param maxUsdcPrice - Maximum price in whole USDC units
  * @param walletProvider - Wallet provider for asset identification
  * @param walletNetworks - Array of network identifiers to match
+ * @param allowUptoScheme - Whether upto payment options are enabled (default: false; EVM wallets only)
  * @returns Filtered array of resources within price limit
  */
 export async function filterByMaxPrice(
@@ -282,7 +294,9 @@ export async function filterByMaxPrice(
   maxUsdcPrice: number,
   walletProvider: WalletProvider,
   walletNetworks: string[],
+  allowUptoScheme: boolean = false,
 ): Promise<DiscoveryResource[]> {
+  const allowUpto = isUptoAllowedForWallet(walletProvider, allowUptoScheme);
   const filtered: DiscoveryResource[] = [];
 
   for (const resource of resources) {
@@ -290,6 +304,10 @@ export async function filterByMaxPrice(
     let shouldInclude = false;
 
     for (const option of accepts) {
+      if (!allowUpto && option.scheme === "upto") {
+        continue;
+      }
+
       if (!walletNetworks.includes(option.network)) {
         continue;
       }
@@ -343,18 +361,23 @@ export async function filterByMaxPrice(
  * @param resources - Array of discovery resources
  * @param walletNetworks - Array of network identifiers to match for price extraction
  * @param walletProvider - Wallet provider for formatting
+ * @param allowUptoScheme - Whether upto payment options are enabled (default: false; EVM wallets only)
  * @returns Array of simplified resources with url, price, description
  */
 export async function formatSimplifiedResources(
   resources: DiscoveryResource[],
   walletNetworks: string[],
   walletProvider: WalletProvider,
+  allowUptoScheme: boolean = false,
 ): Promise<SimplifiedResource[]> {
+  const allowUpto = isUptoAllowedForWallet(walletProvider, allowUptoScheme);
   const simplified: SimplifiedResource[] = [];
 
   for (const resource of resources) {
     const accepts = resource.accepts ?? [];
-    const matchingOption = accepts.find(opt => walletNetworks.includes(opt.network));
+    const matchingOption = accepts.find(
+      opt => walletNetworks.includes(opt.network) && (allowUpto || opt.scheme !== "upto"),
+    );
 
     if (!matchingOption) {
       continue;
@@ -377,6 +400,7 @@ export async function formatSimplifiedResources(
           asset: matchingOption.asset,
           maxAmountRequired: amountStr,
           network: matchingOption.network,
+          scheme: matchingOption.scheme,
         },
         walletProvider,
       );
@@ -446,14 +470,16 @@ export function handleHttpError(error: unknown, url: string): string {
  * @param option.asset - The asset address or identifier
  * @param option.maxAmountRequired - The maximum amount required for the payment
  * @param option.network - The network identifier
+ * @param option.scheme - Optional x402 payment scheme (e.g., "exact" or "upto")
  * @param walletProvider - The wallet provider for token details lookup
- * @returns A formatted string like "0.1 USDC on base"
+ * @returns A formatted string like "0.1 USDC on base" or "up to 0.1 USDC on base"
  */
 export async function formatPaymentOption(
-  option: { asset: string; maxAmountRequired: string; network: string },
+  option: { asset: string; maxAmountRequired: string; network: string; scheme?: string },
   walletProvider: WalletProvider,
 ): Promise<string> {
-  const { asset, maxAmountRequired, network } = option;
+  const { asset, maxAmountRequired, network, scheme } = option;
+  const prefix = scheme === "upto" ? "up to " : "";
 
   // Check if this is an EVM network and we can use ERC20 helpers
   const walletNetwork = walletProvider.getNetwork();
@@ -469,7 +495,7 @@ export async function formatPaymentOption(
         if (asset.toLowerCase() === address.toLowerCase()) {
           const decimals = symbol === "USDC" || symbol === "EURC" ? 6 : 18;
           const formattedAmount = formatUnits(BigInt(maxAmountRequired), decimals);
-          return `${formattedAmount} ${symbol} on ${getNetworkId(network)}`;
+          return `${prefix}${formattedAmount} ${symbol} on ${getNetworkId(network)}`;
         }
       }
     }
@@ -479,7 +505,7 @@ export async function formatPaymentOption(
       const tokenDetails = await getTokenDetails(walletProvider, asset);
       if (tokenDetails) {
         const formattedAmount = formatUnits(BigInt(maxAmountRequired), tokenDetails.decimals);
-        return `${formattedAmount} ${tokenDetails.name} on ${getNetworkId(network)}`;
+        return `${prefix}${formattedAmount} ${tokenDetails.name} on ${getNetworkId(network)}`;
       }
     } catch {
       // If we can't get token details, fall back to raw format
@@ -494,12 +520,12 @@ export async function formatPaymentOption(
     if (usdcAddress && asset === usdcAddress) {
       // USDC has 6 decimals on Solana
       const formattedAmount = formatUnits(BigInt(maxAmountRequired), 6);
-      return `${formattedAmount} USDC on ${getNetworkId(network)}`;
+      return `${prefix}${formattedAmount} USDC on ${getNetworkId(network)}`;
     }
   }
 
   // Fallback to original format for non-EVM/SVM networks or when token details can't be fetched
-  return `${asset} ${maxAmountRequired} on ${getNetworkId(network)}`;
+  return `${prefix}${asset} ${maxAmountRequired} on ${getNetworkId(network)}`;
 }
 
 /**
@@ -679,6 +705,7 @@ export function isServiceRegistered(url: string, registeredServices: Set<string>
  *
  * @param accepts - Array of payment options
  * @param walletProvider - Wallet provider for USDC address lookup
+ * @param allowUptoScheme - Whether upto payment options are enabled (default: false; EVM wallets only)
  * @returns Array of USDC-only payment options
  */
 export function filterUsdcPaymentOptions(
@@ -691,8 +718,12 @@ export function filterUsdcPaymentOptions(
     payTo?: string;
   }>,
   walletProvider: WalletProvider,
+  allowUptoScheme: boolean = false,
 ): typeof accepts {
-  return accepts.filter(option => isUsdcAsset(option.asset, walletProvider));
+  const allowUpto = isUptoAllowedForWallet(walletProvider, allowUptoScheme);
+  return accepts.filter(
+    option => isUsdcAsset(option.asset, walletProvider) && (allowUpto || option.scheme !== "upto"),
+  );
 }
 
 /**
