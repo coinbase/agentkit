@@ -178,6 +178,19 @@ const agent = createAgent({
 </table>
 </details>
 <details>
+<summary><strong>Apex</strong></summary>
+<table width="100%">
+<tr>
+    <td width="200"><code>tx_check</code></td>
+    <td width="768">Checks one unsigned Base or Solana transaction via APEX public x402 API and returns SAFE or RISKY with unpaid x402 terms if payment is required.</td>
+</tr>
+<tr>
+    <td width="200"><code>delivery_score</code></td>
+    <td width="768">Scores an https x402 URL from 0 to 100 across uptime, valid 402, price, speed, and recorded test buys.</td>
+</tr>
+</table>
+</details>
+<details>
 <summary><strong>Base Account</strong></summary>
 <table width="100%">
 <tr>
