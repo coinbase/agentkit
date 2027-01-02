@@ -27,7 +27,7 @@ export interface RequestOptions {
 
 /**
  * Sends a GET request to the API and parses the JSON body.
- * A body that is not JSON is returned as null; network errors and timeouts throw.
+ * A body that is not JSON is returned as null; redirects, network errors and timeouts throw.
  *
  * @param baseUrl - The API base URL, without a trailing slash
  * @param path - The request path, beginning with a slash
@@ -46,6 +46,7 @@ export async function getJson<T>(
 
   const response = await fetch(`${baseUrl}${path}`, {
     headers,
+    redirect: "error",
     signal: AbortSignal.timeout(options.timeoutMs),
   });
 
@@ -57,6 +58,20 @@ export async function getJson<T>(
   }
 
   return { status: response.status, body };
+}
+
+/**
+ * Explains an answer that cannot be used.
+ *
+ * @param status - The response status
+ * @returns The error to throw
+ */
+export function unusableAnswer(status: number): Error {
+  return new Error(
+    status === 200
+      ? "the API sent an answer that could not be read"
+      : `HTTP error! status: ${status}`,
+  );
 }
 
 /**

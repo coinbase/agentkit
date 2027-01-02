@@ -6,6 +6,19 @@ It answers the question an agent should ask before it pays another agent or an x
 
 The provider needs no API key and no wallet access, and none of its actions can move funds.
 
+## Service, data and costs
+
+| | |
+| --- | --- |
+| Maintained and operated by | The team behind [Agentic Finance Graph](https://agenticfinancegraph.com), hello@agenticfinancegraph.com. The provider calls no other service |
+| Endpoints | `GET` requests to `/api/agents`, `/api/detections`, `/api/statement/{agent}`, `/api/counterparty`, `/api/planted`, `/api/seller` and `/api/state` on `https://agenticfinancegraph.com`, or on your `baseUrl`. Only https; redirects are refused |
+| Data that leaves your application | What is passed to an action: the agent's id or address, the address to be paid and the amount. Of a URL only the site is sent, never its path or query. Nothing is read from your wallet |
+| What the service keeps | See its [privacy notice](https://agenticfinancegraph.com/privacy) |
+| Credentials | None needed. An optional API key is sent as a bearer token to the `baseUrl` and nowhere else |
+| Permissions | Read-only. The provider never asks for a signature or a transaction |
+| Networks | Works beside any wallet, because it never uses it. The data is about Base mainnet (`eip155:8453`) |
+| Fees | None. The provider never pays: an HTTP 402 is returned as an error |
+
 ## Directory Structure
 
 ```
@@ -23,6 +36,8 @@ agenticFinanceGraph/
 
 ## Configuration
 
+The provider is not part of any default configuration. Add it where you want it:
+
 ```typescript
 import { AgentKit, agenticFinanceGraphActionProvider } from "@coinbase/agentkit";
 
@@ -37,7 +52,7 @@ Every action works on the free tier without configuration. Optional settings:
 | Option | Default | Description |
 | --- | --- | --- |
 | `apiKey` | `AGENTIC_FINANCE_GRAPH_API_KEY` | API key or Desk session token for the full data tier |
-| `baseUrl` | `https://agenticfinancegraph.com` | API base URL |
+| `baseUrl` | `https://agenticfinancegraph.com` | API base URL, https only |
 | `timeoutMs` | `15000` | Timeout for each request, in milliseconds |
 
 ## Actions
@@ -53,7 +68,7 @@ Every action works on the free tier without configuration. Optional settings:
   - Includes the statement hash, Merkle proof and Ed25519-signed root, so the statement can be verified without trusting the ledger
 
 - `check_payee`: Check a payment destination on Base before paying it
-  - Accepts a 0x address (for example an x402 `payTo`) or the URL of an x402 resource listed in the x402 Bazaar, which is resolved to its `payTo` first; all checks are made on that address
+  - Accepts a 0x address (for example an x402 `payTo`) or the URL of an x402 resource. The URL is resolved first, to the `payTo` the x402 Bazaar lists for its site; all checks are made on that address
   - Returns how many counted payments registered agents made to it, from how many distinct agents and how many of them ranked, first and last payment, what was left out of the count, whether it is a listed x402 seller, whether the address is itself a ranked agent's wallet, whether it was planted as a look-alike in an agent wallet's payment history, whether somebody else has taken over the wallet, so that a payment does not stay there, and whether nobody holds a key for it, as with a burn address
   - `warnings` has a plain sentence for each of these three that is true; `unverified` names every check that could not be made
 

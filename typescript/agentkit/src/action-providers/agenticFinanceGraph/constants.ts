@@ -24,6 +24,16 @@ export const USDC_DECIMALS = 6;
 export const MAX_AGENT_DETECTIONS = 5;
 
 /**
+ * Maximum number of entries passed through from a list in an API answer.
+ */
+export const MAX_LIST_ENTRIES = 20;
+
+/**
+ * Maximum number of Merkle proof nodes passed through: one for each level of the tree.
+ */
+export const MAX_PROOF_NODES = 64;
+
+/**
  * The shapes a text from the API may have. The answers sit right before a payment decision and
  * come from an outside service, so the model never gets free text from it: a value that does not
  * have the shape of what it should be becomes null.

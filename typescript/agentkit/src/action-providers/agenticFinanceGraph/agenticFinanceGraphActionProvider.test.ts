@@ -161,6 +161,43 @@ describe("AgenticFinanceGraphActionProvider", () => {
       expect(url).toBe(`${BASE}/api/agents?q=1`);
       expect(init.headers).toEqual({ accept: "application/json" });
       expect(init.signal).toBeDefined();
+      expect(init.redirect).toBe("error");
+    });
+
+    it.each(["http://example.test", "ftp://example.test", "example.test"])(
+      "refuses the base URL %p",
+      baseUrl => {
+        expect(() => agenticFinanceGraphActionProvider({ baseUrl })).toThrow(/url/i);
+      },
+    );
+
+    it("never pays: an HTTP 402 is an error and nothing is sent again", async () => {
+      fetchMock.mockResolvedValue(respond(402, { accepts: [{ payTo: PAYEE }] }));
+
+      const result = await agenticFinanceGraphActionProvider().checkAgent({ agent: "57657" });
+
+      expect(result).toBe("Error checking agent: HTTP error! status: 402");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports an answer that is not JSON as an error in every action", async () => {
+      fetchMock.mockResolvedValue({
+        status: 200,
+        json: jest.fn().mockRejectedValue(new SyntaxError("Unexpected token <")),
+      });
+      const provider = agenticFinanceGraphActionProvider();
+
+      const results = await Promise.all([
+        provider.checkAgent({ agent: "57657" }),
+        provider.getAgentStatement({ agent: "57657" }),
+        provider.checkPayee({ payee: PAYEE }),
+        provider.checkX402Payment({ payTo: PAYEE, resource: "https://api.example.com/x402" }),
+        provider.getAgentEconomyOverview({}),
+      ]);
+
+      for (const result of results) {
+        expect(result).toMatch(/^Error .*: the API sent an answer that could not be read$/);
+      }
     });
 
     it("uses a custom base URL without a trailing slash", async () => {
@@ -276,6 +313,17 @@ describe("AgenticFinanceGraphActionProvider", () => {
       expect(result.summary).toContain("has been observed making a payment that left its control");
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
+
+    it.each([{}, { ranked: true, agent: null }, { agent: RANKED_AGENT }])(
+      "does not read an incomplete answer as an agent without payments (%#)",
+      async body => {
+        fetchMock.mockResolvedValue(respond(200, body));
+
+        const result = await agenticFinanceGraphActionProvider().checkAgent({ agent: "57657" });
+
+        expect(result).toBe("Error checking agent: the API sent an answer that could not be read");
+      },
+    );
 
     it("still returns the check when detections cannot be fetched", async () => {
       fetchMock
@@ -426,6 +474,26 @@ describe("AgenticFinanceGraphActionProvider", () => {
       expect(text).not.toContain(INJECTION);
     });
 
+    it("passes on a limited number of flags and proof nodes", async () => {
+      const long = {
+        ...STATEMENT,
+        latest: {
+          ...STATEMENT.latest,
+          proof: Array(5000).fill(hash("a")),
+          statement: { ...STATEMENT.latest.statement, flags: Array(5000).fill("retry_storm") },
+        },
+      };
+      fetchMock.mockResolvedValueOnce(respond(200, long));
+
+      const result = JSON.parse(
+        await agenticFinanceGraphActionProvider().getAgentStatement({ agent: "57657" }),
+      );
+
+      expect(result.check_before_you_pay).toMatchObject({ passes: false, open_flags: 5000 });
+      expect(result.statement.flags).toHaveLength(20);
+      expect(result.proof.merkle_proof).toHaveLength(64);
+    });
+
     it("reports found: false for an agent without a statement", async () => {
       fetchMock.mockResolvedValueOnce(respond(404, { ok: false, error: "no statement" }));
 
@@ -528,6 +596,21 @@ describe("AgenticFinanceGraphActionProvider", () => {
       expect(result.summary).not.toContain("No registered agent");
     });
 
+    it("sends only the site of a URL, never its path or query", async () => {
+      fetchMock.mockResolvedValue(respond(404, { ok: false }));
+
+      const result = JSON.parse(
+        await agenticFinanceGraphActionProvider().checkPayee({
+          payee: "https://user:pass@api.example.com:8443/data?session=secret#part",
+        }),
+      );
+
+      expect(requestedPaths()).toEqual([
+        `/api/counterparty?endpoint=${encodeURIComponent("https://api.example.com:8443")}`,
+      ]);
+      expect(result.found).toBe(false);
+    });
+
     it("resolves an x402 resource URL and checks the address behind it", async () => {
       fetchMock.mockImplementation(async (url: string) => {
         if (url.includes("/api/counterparty")) return respond(200, COUNTERPARTY);
@@ -544,7 +627,7 @@ describe("AgenticFinanceGraphActionProvider", () => {
       );
 
       expect(requestedPaths()[0]).toBe(
-        `/api/counterparty?endpoint=${encodeURIComponent("https://api.example.com/data")}`,
+        `/api/counterparty?endpoint=${encodeURIComponent("https://api.example.com")}`,
       );
       expect(requestedPaths().slice(1).sort()).toEqual([
         `/api/agents?q=${PAYEE}`,
@@ -852,7 +935,7 @@ describe("AgenticFinanceGraphActionProvider", () => {
 
       expect(requestedPaths().sort()).toEqual([
         `/api/planted?address=${PAYEE}`,
-        `/api/seller?address=${PAYEE}&site=${encodeURIComponent(RESOURCE)}&amount=0.01`,
+        `/api/seller?address=${PAYEE}&site=api.example.com&amount=0.01`,
       ]);
       expect(result.site_check.match).toBe("listed_for_this_site");
       expect(result.site_check).not.toHaveProperty("reading");

@@ -13,6 +13,8 @@ import {
   BASE_MAINNET,
   DEFAULT_REQUEST_TIMEOUT_MS,
   MAX_AGENT_DETECTIONS,
+  MAX_LIST_ENTRIES,
+  MAX_PROOF_NODES,
   OVERVIEW_FIGURES,
   SITE_MATCHES,
 } from "./constants";
@@ -40,6 +42,7 @@ import {
   roundUsd,
   summarizeAgent,
   summarizeDetection,
+  unusableAnswer,
 } from "./utils";
 
 /**
@@ -63,7 +66,11 @@ export class AgenticFinanceGraphActionProvider extends ActionProvider {
   constructor(config: AgenticFinanceGraphActionProviderConfig = {}) {
     super("agentic_finance_graph", []);
 
-    this.baseUrl = (config.baseUrl ?? AGENTIC_FINANCE_GRAPH_API_URL).replace(/\/+$/, "");
+    const baseUrl = new URL(config.baseUrl ?? AGENTIC_FINANCE_GRAPH_API_URL);
+    if (baseUrl.protocol !== "https:") {
+      throw new Error("The Agentic Finance Graph baseUrl must be an https:// URL.");
+    }
+    this.baseUrl = baseUrl.href.replace(/\/+$/, "");
     this.apiKey = config.apiKey ?? process.env.AGENTIC_FINANCE_GRAPH_API_KEY;
     this.timeoutMs = config.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   }
@@ -103,13 +110,15 @@ Important notes:
         `/api/agents?q=${encodeURIComponent(args.agent)}`,
         this.requestOptions(),
       );
-      if (lookup.status !== 200 || !lookup.body) {
-        throw new Error(`HTTP error! status: ${lookup.status}`);
+      // Only a clear "not ranked" is an answer: an incomplete one says nothing about the agent.
+      const agent = lookup.body?.agent;
+      const ranked = lookup.body?.ranked;
+      if (lookup.status !== 200 || !(ranked === false || (ranked === true && agent))) {
+        throw unusableAnswer(lookup.status);
       }
 
-      const measuredAt = cleanText(lookup.body.as_of, "time");
-      const agent = lookup.body.agent;
-      if (!lookup.body.ranked || !agent) {
+      const measuredAt = cleanText(lookup.body?.as_of, "time");
+      if (!ranked || !agent) {
         return JSON.stringify(
           {
             query: args.agent,
@@ -196,8 +205,8 @@ Important notes:
           2,
         );
       }
-      if (result.status !== 200 || !result.body?.latest) {
-        throw new Error(`HTTP error! status: ${result.status}`);
+      if (result.status !== 200 || !result.body?.latest?.statement) {
+        throw unusableAnswer(result.status);
       }
 
       const body = result.body;
@@ -228,7 +237,8 @@ Important notes:
             left_control_usd: formatUsdcBaseUnits(statement.leftControl),
             payments_in: cleanText(statement.inCount, "count"),
             in_usd: formatUsdcBaseUnits(statement.inSum),
-            flags: flags && flags.map(flag => cleanText(flag, "identifier")),
+            flags:
+              flags && flags.slice(0, MAX_LIST_ENTRIES).map(flag => cleanText(flag, "identifier")),
           },
           check_before_you_pay: {
             // Each of the three has to be there and be good: a missing answer is not a pass.
@@ -244,7 +254,7 @@ Important notes:
             leaf: cleanText(latest.leaf, "hash"),
             leaf_index: cleanNumber(latest.leaf_index),
             merkle_proof: Array.isArray(latest.proof)
-              ? latest.proof.map(node => cleanText(node, "hash"))
+              ? latest.proof.slice(0, MAX_PROOF_NODES).map(node => cleanText(node, "hash"))
               : [],
             root: cleanText(latest.root, "hash"),
             root_signature: cleanText(latest.root_signature, "signature"),
@@ -294,7 +304,7 @@ It returns:
 
 Important notes:
 - A check named in unverified has not been passed: ask again before relying on it
-- A URL is resolved to the address the directory lists for it, and all checks are made on that address
+- A URL is resolved to the address the directory lists for its site, and all checks are made on that address
 - Counts only: the list of payers is not returned
 - Before paying an x402 payment request, use check_x402_payment, which also checks the payTo against the resource's site and the usual price
 - An address no registered agent has paid is new to the ledger. That is worth knowing before a large payment, but it is not proof that the address is unsafe`,
@@ -303,9 +313,13 @@ Important notes:
   async checkPayee(args: z.infer<typeof CheckPayeeSchema>): Promise<string> {
     try {
       const isAddress = args.payee.startsWith("0x");
+      // The directory is asked by site, so the path and query of a URL stay here.
+      const query = isAddress
+        ? `address=${args.payee}`
+        : `endpoint=${encodeURIComponent(new URL(args.payee).origin)}`;
       const request = getJson<CounterpartyResponse>(
         this.baseUrl,
-        `/api/counterparty?${isAddress ? "address" : "endpoint"}=${encodeURIComponent(args.payee)}`,
+        `/api/counterparty?${query}`,
         this.requestOptions(),
       );
       // For a URL, the address to check is known only once the directory has named it.
@@ -322,7 +336,7 @@ Important notes:
             payee: args.payee,
             found: false,
             summary:
-              "This URL is not an x402 resource with a Base payTo listed in the x402 Bazaar, so the ledger cannot map it to an address. Check the payTo address from the payment request instead.",
+              "The x402 Bazaar lists no Base payTo address for the site of this URL, so the ledger cannot map it to an address. Check the payTo address from the payment request instead.",
             source: this.baseUrl,
           },
           null,
@@ -335,7 +349,10 @@ Important notes:
             payee: args.payee,
             found: false,
             addresses_listed_for_site: Array.isArray(payee.body?.addresses)
-              ? payee.body.addresses.map(cleanAddress).filter(listed => listed !== null)
+              ? payee.body.addresses
+                  .slice(0, MAX_LIST_ENTRIES)
+                  .map(cleanAddress)
+                  .filter(listed => listed !== null)
               : [],
             summary:
               "The x402 Bazaar lists more than one Base payTo address for the site of this URL, so none of them was checked. Check the payTo address from the payment request instead.",
@@ -351,7 +368,7 @@ Important notes:
       // A 404 for an address means that no registered agent has paid it yet. That is an answer.
       const neverPaid = payee.status === 404;
       if (!neverPaid && (payee.status !== 200 || !payee.body)) {
-        throw new Error(`HTTP error! status: ${payee.status}`);
+        throw unusableAnswer(payee.status);
       }
 
       const record: Partial<CounterpartyResponse> = (!neverPaid && payee.body) || {};
@@ -463,11 +480,13 @@ Important notes:
   })
   async checkX402Payment(args: z.infer<typeof CheckX402PaymentSchema>): Promise<string> {
     try {
+      // The directory is asked by site, so the path and query of the resource stay here.
+      const host = new URL(args.resource).hostname;
       const amount = args.amountUsdc ? `&amount=${encodeURIComponent(args.amountUsdc)}` : "";
       const [seller, facts] = await Promise.all([
         getJson<SellerResponse>(
           this.baseUrl,
-          `/api/seller?address=${encodeURIComponent(args.payTo)}&site=${encodeURIComponent(args.resource)}${amount}`,
+          `/api/seller?address=${args.payTo}&site=${encodeURIComponent(host)}${amount}`,
           this.requestOptions(),
         ),
         this.fetchAddressFacts(args.payTo),
@@ -477,13 +496,13 @@ Important notes:
         return "Error checking x402 payment: the API did not accept this payment request (HTTP 400). The resource needs a public host name, and the amount has to be above zero.";
       }
       if (seller.status !== 200 || !seller.body) {
-        throw new Error(`HTTP error! status: ${seller.status}`);
+        throw unusableAnswer(seller.status);
       }
 
       const record = seller.body;
       const hostCheck = record.host_check;
       const match = SITE_MATCHES.find(known => known === hostCheck?.match) ?? null;
-      const site = cleanText(hostCheck?.site, "hostname") ?? new URL(args.resource).hostname;
+      const site = cleanText(hostCheck?.site, "hostname") ?? host;
       const listedUnder = cleanText(hostCheck?.this_address_listed_under, "hostname");
       const share = cleanNumber(record.price?.share_at_most_common);
       const singleUsualPrice = share !== null && share >= 0.5;
@@ -637,7 +656,7 @@ Important notes:
         this.requestOptions(),
       );
       if (result.status !== 200 || !result.body?.measured) {
-        throw new Error(`HTTP error! status: ${result.status}`);
+        throw unusableAnswer(result.status);
       }
 
       const figures: Record<string, unknown> = {};

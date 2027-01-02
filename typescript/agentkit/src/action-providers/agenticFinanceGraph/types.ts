@@ -3,7 +3,7 @@
  */
 export interface AgenticFinanceGraphActionProviderConfig {
   /**
-   * Base URL of the API. Defaults to https://agenticfinancegraph.com.
+   * Base URL of the API, https only. Defaults to https://agenticfinancegraph.com.
    */
   baseUrl?: string;
 
